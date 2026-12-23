@@ -1,4 +1,8 @@
 import type { ProtocolStage, TelemetrySample } from '../types/ergometer';
+import { monarkKpToTorqueNm } from './wingatePhysics';
+
+export type HiitLoadUnit = 'bw-pct' | 'torque-nm' | 'monark-kp' | 'fixed-watts';
+export type HiitLoadPattern = 'uniform' | 'per-effort';
 
 export interface HiitTrainingConfig {
   /** Number of all-out Wingate-style sprint efforts (2–16) */
@@ -19,6 +23,14 @@ export interface HiitTrainingConfig {
   targetCuePct: number;
   /** Whether the maintenance cue bar is anchored to Effort 1 Mean Power or Effort 1 Peak Power */
   targetCueBasis: 'mean' | 'peak';
+  /** Effort load unit: % BW (Wingate default) or direct input in N·m, Monark kp, or fixed Watts */
+  loadUnit: HiitLoadUnit;
+  /** Whether all efforts share one resistance or each effort specifies its own load */
+  loadPattern: HiitLoadPattern;
+  /** Direct uniform load value when loadUnit !== 'bw-pct' and loadPattern === 'uniform' */
+  uniformDirectValue: number;
+  /** Per-effort load values (in active loadUnit) when loadPattern === 'per-effort' */
+  perEffortValues: number[];
 }
 
 export interface HiitPreset {
@@ -38,6 +50,10 @@ export const DEFAULT_HIIT_CONFIG: HiitTrainingConfig = {
   restWatts: 60,
   targetCuePct: 100,
   targetCueBasis: 'mean',
+  loadUnit: 'bw-pct',
+  loadPattern: 'uniform',
+  uniformDirectValue: 50,
+  perEffortValues: [7.5, 7.5, 7.5, 7.5],
 };
 
 export const HIIT_PRESETS: HiitPreset[] = [
@@ -116,9 +132,38 @@ export function saveStoredHiitConfig(cfg: HiitTrainingConfig): void {
   }
 }
 
+export function resolveHiitEffortValue(
+  config: HiitTrainingConfig,
+  effortIndexZeroBased: number,
+  resistanceFactorPct: number
+): number {
+  const fallback =
+    config.loadUnit === 'bw-pct' ? resistanceFactorPct : config.uniformDirectValue;
+  if (config.loadPattern === 'per-effort') {
+    const raw = config.perEffortValues?.[effortIndexZeroBased];
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return raw;
+    }
+  }
+  return fallback;
+}
+
+export function formatHiitLoadValue(unit: HiitLoadUnit, value: number): string {
+  switch (unit) {
+    case 'bw-pct':
+      return `${value.toFixed(1)}% BW`;
+    case 'torque-nm':
+      return `${value.toFixed(1)} N·m`;
+    case 'monark-kp':
+      return `${value.toFixed(2)} kp`;
+    case 'fixed-watts':
+      return `${Math.round(value)} W`;
+  }
+}
+
 /**
  * Generates an executable ProtocolStage sequence for Wingate-style All-Out HIIT Training.
- * Every sprint bout applies full % body-weight Constant-Torque Wingate braking load.
+ * Supports uniform or per-effort loads in % BW, direct crank torque (N·m), Monark kp, or fixed Watts.
  */
 export function buildHiitStages(
   config: HiitTrainingConfig,
@@ -132,6 +177,7 @@ export function buildHiitStages(
   const spinupSec = Math.max(0, Math.min(15, Math.round(config.spinupDurationSec)));
   const cooldownSec = Math.max(0, Math.min(300, Math.round(config.cooldownDurationSec)));
   const restWatts = Math.max(0, Math.min(180, Math.round(config.restWatts)));
+  const unit: HiitLoadUnit = config.loadUnit || 'bw-pct';
 
   if (warmupSec > 0) {
     stages.push({
@@ -158,15 +204,48 @@ export function buildHiitStages(
       });
     }
 
-    stages.push({
-      id: `hiit-effort-${i}`,
-      name: `Effort ${i} All-Out`,
-      type: 'sprint',
-      durationSec: workSec,
-      loadMode: 'bw-factor',
-      bwFactorPct: resistanceFactorPct,
-      targetWatts: 0,
-    });
+    const val = resolveHiitEffortValue(config, i - 1, resistanceFactorPct);
+    const loadSuffix =
+      config.loadPattern === 'per-effort' || unit !== 'bw-pct'
+        ? ` (${formatHiitLoadValue(unit, val)})`
+        : '';
+
+    if (unit === 'fixed-watts') {
+      stages.push({
+        id: `hiit-effort-${i}`,
+        name: `Effort ${i} Interval${loadSuffix}`,
+        type: 'sprint',
+        durationSec: workSec,
+        loadMode: 'fixed-watts',
+        bwFactorPct: null,
+        targetWatts: Math.max(50, Math.min(2000, Math.round(val))),
+      });
+    } else if (unit === 'torque-nm' || unit === 'monark-kp') {
+      const torqueNm =
+        unit === 'monark-kp'
+          ? monarkKpToTorqueNm(Math.max(0.5, Math.min(20, val)))
+          : Math.max(5, Math.min(160, val));
+      stages.push({
+        id: `hiit-effort-${i}`,
+        name: `Effort ${i} All-Out${loadSuffix}`,
+        type: 'sprint',
+        durationSec: workSec,
+        loadMode: 'fixed-torque',
+        bwFactorPct: null,
+        targetTorqueNm: Number(torqueNm.toFixed(2)),
+        targetWatts: 0,
+      });
+    } else {
+      stages.push({
+        id: `hiit-effort-${i}`,
+        name: `Effort ${i} All-Out${loadSuffix}`,
+        type: 'sprint',
+        durationSec: workSec,
+        loadMode: 'bw-factor',
+        bwFactorPct: Math.max(0.5, Math.min(20, val)),
+        targetWatts: 0,
+      });
+    }
 
     if (i < efforts) {
       stages.push({

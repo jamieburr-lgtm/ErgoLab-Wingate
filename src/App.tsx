@@ -55,6 +55,7 @@ import {
   exportSessionToJSON,
   kgToLbs,
   lbsToKg,
+  torqueNmToMonarkKp,
   torqueToWahooResistancePct,
 } from './utils/wingatePhysics';
 import {
@@ -125,6 +126,13 @@ type TestRunState = 'idle' | 'running' | 'completed';
 export default function App() {
   const [view, setView] = useState<WorkspaceView>('console');
   const [theme, setTheme] = useState<'dark' | 'light'>(() => loadStoredTheme());
+  const [largeText, setLargeText] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('wingatelab_text_scale_v1') === 'large';
+    } catch {
+      return false;
+    }
+  });
   const [labBranding, setLabBranding] = useState<LabBrandingConfig>(() => loadLabBranding());
   const [aboutModalTab, setAboutModalTab] = useState<AboutLabModalTab | null>(null);
   const [labGuideOpen, setLabGuideOpen] = useState(false);
@@ -235,6 +243,7 @@ export default function App() {
   const tabHiddenCountRef = useRef<number>(0);
   const tabHiddenDurationMsRef = useRef<number>(0);
   const tabHiddenStartedAtMsRef = useRef<number | null>(null);
+  const activeStageTargetTorqueNmRef = useRef<number>(0);
   const activeRunContextRef = useRef<'console' | 'training'>(activeRunContext);
   activeRunContextRef.current = activeRunContext;
   const hiitConfigRef = useRef<HiitTrainingConfig>(hiitConfig);
@@ -332,6 +341,17 @@ export default function App() {
     }
     saveStoredTheme(theme);
   }, [theme]);
+
+  // Apply optional Large Text scale class to <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('text-scale-lg', largeText);
+    try {
+      window.localStorage.setItem('wingatelab_text_scale_v1', largeText ? 'large' : 'standard');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [largeText]);
 
   // Persist user preferences offline
   useEffect(() => {
@@ -475,6 +495,7 @@ export default function App() {
     const load = calculateWingateLoad(weightKg, factorPct);
 
     if (stage.loadMode === 'unloaded') {
+      activeStageTargetTorqueNmRef.current = 0;
       mgr
         .applyTargetLoad({
           mode: 'unloaded',
@@ -486,6 +507,7 @@ export default function App() {
         })
         .catch(() => {});
     } else if (stage.loadMode === 'fixed-watts') {
+      activeStageTargetTorqueNmRef.current = 0;
       mgr
         .applyTargetLoad({
           mode: 'watts',
@@ -496,7 +518,22 @@ export default function App() {
           subjectWeightKg: weightKg,
         })
         .catch(() => {});
+    } else if (stage.loadMode === 'fixed-torque') {
+      const directTorqueNm = Math.max(5, Math.min(160, stage.targetTorqueNm ?? load.crankTorqueNm));
+      const directKp = torqueNmToMonarkKp(directTorqueNm);
+      activeStageTargetTorqueNmRef.current = directTorqueNm;
+      mgr
+        .applyTargetLoad({
+          mode: 'torque',
+          torqueNm: directTorqueNm,
+          monarkKp: directKp,
+          targetWatts: 0,
+          stageType: stage.type,
+          subjectWeightKg: weightKg,
+        })
+        .catch(() => {});
     } else {
+      activeStageTargetTorqueNmRef.current = load.crankTorqueNm;
       mgr
         .applyTargetLoad({
           mode: 'torque',
@@ -776,6 +813,10 @@ export default function App() {
           cadenceRpm: r.cadenceRpm,
           heartRateBpm: r.heartRateBpm,
           torqueNm: r.torqueNm,
+          ...(activeStageTargetTorqueNmRef.current > 0
+            ? { targetTorqueNm: Number(activeStageTargetTorqueNmRef.current.toFixed(2)) }
+            : {}),
+          ...(r.commandedWatts !== undefined ? { commandedWatts: r.commandedWatts } : {}),
           resistancePct: r.resistancePct,
           stageIndex: idx,
           stageType: currentStage.type,
@@ -1667,6 +1708,19 @@ export default function App() {
             >
               {audioEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
               Cues
+            </button>
+            <button
+              type="button"
+              onClick={() => setLargeText((v) => !v)}
+              aria-pressed={largeText}
+              className={`px-2 py-1.5 text-xs font-mono font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                largeText
+                  ? 'border-[#9B1B2B]/50 bg-[#9B1B2B]/10 text-[#9B1B2B] dark:text-[#E64559]'
+                  : 'border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200/60 dark:hover:bg-neutral-800'
+              }`}
+              title={largeText ? 'Switch back to Standard laptop text size' : 'Enlarge text size for distant laptop / lab-cart viewing'}
+            >
+              {largeText ? 'A−' : 'A+'}
             </button>
             <button
               type="button"

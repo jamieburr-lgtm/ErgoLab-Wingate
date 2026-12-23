@@ -1,0 +1,80 @@
+{
+  "schema": "wingatelab-reference-validation-v1",
+  "softwareVersion": "1.0.0",
+  "datasets": [
+    {
+      "file": "golden_standard_30s_75kg.json",
+      "description": "Standard 30s Wingate reference (75.0 kg, 7.5% BW, tight constant-torque tracking)",
+      "load": {
+        "brakingForceN": 55.16,
+        "monarkKp": 5.625,
+        "crankTorqueNm": 52.68
+      },
+      "primary": {
+        "peakPower5sW": 807.1,
+        "peakPowerRelativeWkg": 10.76,
+        "peakPowerInstantW": 819,
+        "timeToPeakSec": 2.4,
+        "meanPowerW": 697.4,
+        "meanPowerRelativeWkg": 9.3,
+        "minPower5sW": 602.5,
+        "fatigueIndexPct": 25.4,
+        "fatigueIndexInstantPct": 28.1,
+        "fatigueSlopeWPerSec": 8.39,
+        "totalWorkKj": 20.94,
+        "workPerKgJ": 279.3,
+        "peakCadenceRpm": 149,
+        "meanCadenceRpm": 126.9
+      },
+      "torqueQc": {
+        "targetTorqueNm": 52.68,
+        "meanActualTorqueNm": 52.68,
+        "stdDevTorqueNm": 0.15,
+        "rmseNm": 0.15,
+        "rmsePct": 0.28,
+        "errorPct": 0,
+        "earlyErrorPct": 0,
+        "lateErrorPct": 0,
+        "withinFivePctRatio": 100,
+        "status": "pass"
+      }
+    },
+    {
+      "file": "golden_power_athlete_30s_85kg_lag.json",
+      "description": "High-power 30s Wingate reference (85.0 kg, 9.0% BW) with modeled early acceleration undershoot and late fatigue overshoot",
+      "load": {
+        "brakingForceN": 75.02,
+        "monarkKp": 7.65,
+        "crankTorqueNm": 71.64
+      },
+      "primary": {
+        "peakPower5sW": 1056.3,
+        "peakPowerRelativeWkg": 12.43,
+        "peakPowerInstantW": 1090,
+        "timeToPeakSec": 2.6,
+        "meanPowerW": 892.5,
+        "meanPowerRelativeWkg": 10.5,
+        "minPower5sW": 746.1,
+        "fatigueIndexPct": 29.4,
+        "fatigueIndexInstantPct": 33.8,
+        "fatigueSlopeWPerSec": 12.72,
+        "totalWorkKj": 26.81,
+        "workPerKgJ": 315.4,
+        "peakCadenceRpm": 155,
+        "meanCadenceRpm": 120.7
+      },
+      "torqueQc": {
+        "targetTorqueNm": 71.64,
+        "meanActualTorqueNm": 71.57,
+        "stdDevTorqueNm": 3.17,
+        "rmseNm": 3.17,
+        "rmsePct": 4.42,
+        "errorPct": -0.1,
+        "earlyErrorPct": -6.5,
+        "lateErrorPct": 4.4,
+        "withinFivePctRatio": 76,
+        "status": "caution"
+      }
+    }
+  ]
+}

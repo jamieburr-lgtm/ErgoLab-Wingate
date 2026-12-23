@@ -13,7 +13,7 @@ export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'err
 
 export type StageType = 'warmup' | 'spinup' | 'sprint' | 'recovery' | 'cooldown';
 
-export type StageLoadMode = 'bw-factor' | 'fixed-watts' | 'unloaded';
+export type StageLoadMode = 'bw-factor' | 'fixed-torque' | 'fixed-watts' | 'unloaded';
 
 export interface ProtocolStage {
   id: string;
@@ -23,6 +23,8 @@ export interface ProtocolStage {
   loadMode: StageLoadMode;
   /** Used when loadMode === 'bw-factor' (percentage of body weight, e.g. 7.5 or 9.0; null means inherit active test factor) */
   bwFactorPct: number | null;
+  /** Used when loadMode === 'fixed-torque' (direct target crank torque in N·m, independent of % BW) */
+  targetTorqueNm?: number;
   /** Used when loadMode === 'fixed-watts' */
   targetWatts: number;
 }
@@ -120,7 +122,11 @@ export interface TelemetrySample {
   heartRateBpm: number;
   /** Applied or calculated crank torque in N·m */
   torqueNm: number;
-  /** Applied resistance percentage (0-100) or kp equivalent */
+  /** Prescribed stage target crank torque in N·m (when running torque/Wingate load) */
+  targetTorqueNm?: number;
+  /** Active target wattage commanded by Constant-Torque (τ×ω) or ERG controller */
+  commandedWatts?: number;
+  /** Internal FTMS/Wahoo synthetic resistance percentage (0-100, legacy 0x04 Resistance Mode only) */
   resistancePct: number;
   /** Active stage index */
   stageIndex: number;

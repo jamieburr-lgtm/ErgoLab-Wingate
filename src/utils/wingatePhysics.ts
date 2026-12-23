@@ -54,6 +54,16 @@ export function torqueAndCadenceToWatts(torqueNm: number, cadenceRpm: number): n
   return Math.round((torqueNm * 2 * Math.PI * safeCadence) / 60);
 }
 
+export function monarkKpToTorqueNm(kp: number): number {
+  const safeKp = Math.max(0.2, Math.min(20, kp || 0.2));
+  return (MONARK_METERS_PER_REV * (safeKp * GRAVITY)) / (2 * Math.PI);
+}
+
+export function torqueNmToMonarkKp(torqueNm: number): number {
+  const safeTorque = Math.max(0, torqueNm || 0);
+  return (safeTorque * 2 * Math.PI) / (MONARK_METERS_PER_REV * GRAVITY);
+}
+
 /**
  * Maps target Wingate crank torque (N·m) to Wahoo FTMS/Native Resistance % (0-100%)
  */
@@ -661,9 +671,16 @@ export function exportSessionToCSV(session: RecordedSession): void {
     ),
     '',
     '# High-Frequency Time-Series Telemetry',
-    'Elapsed (s),Stage Index,Stage Type,Stage Elapsed (s),Power (W),Relative Power (W/kg),Cadence (RPM),Heart Rate (BPM),Torque (N*m),Resistance (%),Fresh Packet (1/0),Packet Age (ms)',
-    ...session.samples.map((s) =>
-      [
+    '# Column Note: In Constant-Torque (tau x omega) mode load is driven by Target Torque (N*m) -> Commanded Power (W); FTMS Brake Scale (%) is an internal 0-100% scale used only by legacy 0x04 Resistance Mode trainers (not % BW).',
+    'Elapsed (s),Stage Index,Stage Type,Stage Elapsed (s),Power (W),Relative Power (W/kg),Cadence (RPM),Heart Rate (BPM),Torque (N*m),Target Torque (N*m),Commanded Power (W),FTMS Brake Scale (%),Fresh Packet (1/0),Packet Age (ms)',
+    ...session.samples.map((s) => {
+      const targetT =
+        s.targetTorqueNm !== undefined
+          ? s.targetTorqueNm.toFixed(2)
+          : s.stageType === 'sprint' && session.targetCrankTorqueNm > 0
+            ? session.targetCrankTorqueNm.toFixed(2)
+            : '';
+      return [
         s.elapsedSec.toFixed(3),
         s.stageIndex + 1,
         s.stageType,
@@ -673,11 +690,13 @@ export function exportSessionToCSV(session: RecordedSession): void {
         s.cadenceRpm.toFixed(1),
         s.heartRateBpm.toFixed(0),
         s.torqueNm.toFixed(2),
+        targetT,
+        s.commandedWatts === undefined ? '' : String(Math.round(s.commandedWatts)),
         s.resistancePct.toFixed(1),
         s.isFreshPacket === undefined ? '' : s.isFreshPacket ? '1' : '0',
         s.packetAgeMs === undefined ? '' : String(Math.round(s.packetAgeMs)),
-      ].join(',')
-    ),
+      ].join(',');
+    }),
   ];
 
   const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });

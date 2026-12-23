@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+title: "WingateLab"
+message: "If you use WingateLab in academic research, teaching, or laboratory testing, please cite it as below."
+type: software
+version: "1.0.0"
+date-released: "2026-01-01"
+license: MIT
+authors:
+  - family-names: "Burr"
+    given-names: "Jamie"
+    affiliation: "Human Performance & Health Research Laboratory, University of Guelph"
+abstract: "Offline-capable browser ergometer controller, constant-torque Wingate Anaerobic Test (WAnT) platform, HIIT interval trainer, and research telemetry analyzer designed for Bluetooth FTMS smart bikes (Wahoo KICKR Bike) and serial laboratory ergometers (Lode, Velotron)."
+keywords:
+  - Wingate anaerobic test
+  - exercise physiology
+  - cycle ergometer
+  - Wahoo KICKR Bike
+  - Web Bluetooth FTMS
+  - constant-torque control
+  - anaerobic power
+  - sports science

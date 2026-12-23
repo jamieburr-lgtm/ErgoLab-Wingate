@@ -25,7 +25,11 @@ import type {
 } from '../types/ergometer';
 import {
   HIIT_PRESETS,
+  formatHiitLoadValue,
   formatShortDuration,
+  resolveHiitEffortValue,
+  type HiitLoadPattern,
+  type HiitLoadUnit,
   type HiitSessionTracker,
   type HiitTrainingConfig,
 } from '../utils/hiitProtocol';
@@ -34,6 +38,8 @@ import {
   exportSessionToCSV,
   exportSessionToJSON,
   kgToLbs,
+  monarkKpToTorqueNm,
+  torqueNmToMonarkKp,
 } from '../utils/wingatePhysics';
 import { TelemetryChart } from './TelemetryChart';
 
@@ -122,6 +128,77 @@ export const HiitTrainingView: React.FC<HiitTrainingViewProps> = ({
     () => calculateWingateLoad(subject.weightKg, resistanceFactorPct),
     [subject.weightKg, resistanceFactorPct]
   );
+
+  const loadUnit: HiitLoadUnit = config.loadUnit || 'bw-pct';
+  const loadPattern: HiitLoadPattern = config.loadPattern || 'uniform';
+
+  // Effective reference torque for the HIIT TelemetryChart target line (undefined when running fixed-watts intervals)
+  const effectiveChartTargetTorqueNm = useMemo(() => {
+    if (loadUnit === 'fixed-watts') return undefined;
+    const activeEffortIdx =
+      tracker.activeEffortNumber !== null ? tracker.activeEffortNumber - 1 : 0;
+    const val = resolveHiitEffortValue(config, activeEffortIdx, resistanceFactorPct);
+    if (loadUnit === 'torque-nm') return Number(val.toFixed(1));
+    if (loadUnit === 'monark-kp') return Number(monarkKpToTorqueNm(val).toFixed(1));
+    return calculateWingateLoad(subject.weightKg, val).crankTorqueNm;
+  }, [loadUnit, tracker.activeEffortNumber, config, resistanceFactorPct, subject.weightKg]);
+
+  const handleSelectLoadUnit = (nextUnit: HiitLoadUnit) => {
+    if (nextUnit === loadUnit) return;
+    let seedValue = resistanceFactorPct;
+    if (nextUnit === 'torque-nm') {
+      seedValue = Number(wingateLoad.crankTorqueNm.toFixed(1));
+    } else if (nextUnit === 'monark-kp') {
+      seedValue = Number(wingateLoad.monarkKp.toFixed(2));
+    } else if (nextUnit === 'fixed-watts') {
+      seedValue = Math.max(100, Math.round(wingateLoad.powerAt100RpmW / 10) * 10);
+    }
+    const perEffortSeed = Array.from({ length: config.effortCount }, () => seedValue);
+    onUpdateConfig({
+      loadUnit: nextUnit,
+      uniformDirectValue: seedValue,
+      perEffortValues: perEffortSeed,
+    });
+  };
+
+  const handleSelectLoadPattern = (nextPattern: HiitLoadPattern) => {
+    if (nextPattern === loadPattern) return;
+    if (nextPattern === 'per-effort') {
+      const baseVal =
+        loadUnit === 'bw-pct' ? resistanceFactorPct : config.uniformDirectValue;
+      const seeded = Array.from({ length: config.effortCount }, (_, idx) => {
+        const existing = config.perEffortValues?.[idx];
+        return typeof existing === 'number' && Number.isFinite(existing) && existing > 0
+          ? existing
+          : baseVal;
+      });
+      onUpdateConfig({ loadPattern: nextPattern, perEffortValues: seeded });
+    } else {
+      onUpdateConfig({ loadPattern: nextPattern });
+    }
+  };
+
+  const handlePerEffortChange = (idx: number, rawVal: number) => {
+    const baseVal =
+      loadUnit === 'bw-pct' ? resistanceFactorPct : config.uniformDirectValue;
+    const next = Array.from({ length: config.effortCount }, (_, i) =>
+      resolveHiitEffortValue(config, i, baseVal)
+    );
+    next[idx] = rawVal;
+    onUpdateConfig({ perEffortValues: next });
+  };
+
+  const handleApplyProgressiveStep = (stepPct: number) => {
+    const baseVal = resolveHiitEffortValue(config, 0, resistanceFactorPct);
+    const next = Array.from({ length: config.effortCount }, (_, i) => {
+      const scaled = baseVal * (1 + i * stepPct);
+      if (loadUnit === 'fixed-watts') return Math.max(50, Math.min(2000, Math.round(scaled / 5) * 5));
+      if (loadUnit === 'monark-kp') return Number(Math.max(0.5, Math.min(20, scaled)).toFixed(2));
+      if (loadUnit === 'torque-nm') return Number(Math.max(5, Math.min(160, scaled)).toFixed(1));
+      return Number(Math.max(0.5, Math.min(20, scaled)).toFixed(1));
+    });
+    onUpdateConfig({ perEffortValues: next });
+  };
 
   const plannedTotalSec = useMemo(
     () => stages.reduce((sum, s) => sum + s.durationSec, 0),
@@ -490,8 +567,8 @@ export const HiitTrainingView: React.FC<HiitTrainingViewProps> = ({
           </div>
         </div>
 
-        {/* 3. Wingate All-Out Load (% BW) */}
-        <div className="p-4 space-y-2.5">
+        {/* 3. Wingate / Custom HIIT Effort Load */}
+        <div className="p-4 space-y-3">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-neutral-800 dark:text-neutral-200">
               All-Out Effort Load
@@ -504,40 +581,211 @@ export const HiitTrainingView: React.FC<HiitTrainingViewProps> = ({
             </span>
           </div>
 
-          <div className="flex flex-wrap gap-1.5">
-            {allFactorButtons.map((fac) => {
-              const selected = Math.abs(resistanceFactorPct - fac) < 0.001;
-              return (
+          {/* Load Unit & Uniform vs. Per-Effort Selector */}
+          <div className="grid grid-cols-1 gap-2">
+            <div className="inline-flex rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0B0B0E] p-0.5 text-[11px] font-mono">
+              {(
+                [
+                  { id: 'bw-pct', label: '% BW' },
+                  { id: 'torque-nm', label: 'N·m' },
+                  { id: 'monark-kp', label: 'kp' },
+                  { id: 'fixed-watts', label: 'Watts' },
+                ] as const
+              ).map((u) => (
                 <button
-                  key={fac}
+                  key={u.id}
                   type="button"
                   disabled={isConfigLocked}
-                  onClick={() => onChangeResistanceFactor(fac)}
-                  className={`px-2.5 py-1.5 rounded text-xs font-mono font-semibold tabular-nums border transition-colors disabled:opacity-55 ${
-                    selected
-                      ? 'bg-[#9B1B2B]/15 border-[#9B1B2B] dark:border-[#E64559] text-[#9B1B2B] dark:text-[#E64559]'
-                      : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0B0B0E] text-neutral-600 dark:text-neutral-300 hover:border-neutral-300 dark:hover:border-neutral-700'
+                  onClick={() => handleSelectLoadUnit(u.id)}
+                  className={`flex-1 py-1 px-1.5 rounded font-semibold transition-colors disabled:opacity-55 ${
+                    loadUnit === u.id
+                      ? 'bg-[#9B1B2B] text-white'
+                      : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
                   }`}
                 >
-                  {fac.toFixed(1)}% BW
+                  {u.label}
                 </button>
-              );
-            })}
+              ))}
+            </div>
+
+            <div className="inline-flex rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0B0B0E] p-0.5 text-[11px]">
+              <button
+                type="button"
+                disabled={isConfigLocked}
+                onClick={() => handleSelectLoadPattern('uniform')}
+                className={`flex-1 py-1 px-2 rounded font-medium transition-colors disabled:opacity-55 ${
+                  loadPattern === 'uniform'
+                    ? 'bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900'
+                    : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
+                }`}
+              >
+                Same Each Effort
+              </button>
+              <button
+                type="button"
+                disabled={isConfigLocked}
+                onClick={() => handleSelectLoadPattern('per-effort')}
+                className={`flex-1 py-1 px-2 rounded font-medium transition-colors disabled:opacity-55 ${
+                  loadPattern === 'per-effort'
+                    ? 'bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900'
+                    : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
+                }`}
+              >
+                Per-Effort Loads
+              </button>
+            </div>
           </div>
 
+          {loadPattern === 'uniform' ? (
+            loadUnit === 'bw-pct' ? (
+              <div className="flex flex-wrap gap-1.5">
+                {allFactorButtons.map((fac) => {
+                  const selected = Math.abs(resistanceFactorPct - fac) < 0.001;
+                  return (
+                    <button
+                      key={fac}
+                      type="button"
+                      disabled={isConfigLocked}
+                      onClick={() => onChangeResistanceFactor(fac)}
+                      className={`px-2.5 py-1.5 rounded text-xs font-mono font-semibold tabular-nums border transition-colors disabled:opacity-55 ${
+                        selected
+                          ? 'bg-[#9B1B2B]/15 border-[#9B1B2B] dark:border-[#E64559] text-[#9B1B2B] dark:text-[#E64559]'
+                          : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0B0B0E] text-neutral-600 dark:text-neutral-300 hover:border-neutral-300 dark:hover:border-neutral-700'
+                      }`}
+                    >
+                      {fac.toFixed(1)}% BW
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={loadUnit === 'fixed-watts' ? 50 : loadUnit === 'monark-kp' ? 0.5 : 5}
+                  max={loadUnit === 'fixed-watts' ? 2000 : loadUnit === 'monark-kp' ? 20 : 160}
+                  step={loadUnit === 'fixed-watts' ? 10 : loadUnit === 'monark-kp' ? 0.25 : 1}
+                  disabled={isConfigLocked}
+                  value={config.uniformDirectValue}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    if (!Number.isNaN(v) && v > 0) {
+                      onUpdateConfig({ uniformDirectValue: v });
+                    }
+                  }}
+                  className="flex-1 px-2.5 py-1.5 text-sm font-mono font-semibold tabular-nums rounded bg-neutral-50 dark:bg-[#0B0B0E] border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:outline-none focus:border-[#9B1B2B] disabled:opacity-60"
+                />
+                <span className="text-xs font-mono font-semibold text-neutral-600 dark:text-neutral-400 shrink-0">
+                  {loadUnit === 'torque-nm'
+                    ? 'N·m (All Efforts)'
+                    : loadUnit === 'monark-kp'
+                      ? 'kp (All Efforts)'
+                      : 'W ERG (All Efforts)'}
+                </span>
+              </div>
+            )
+          ) : (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-[11px] text-neutral-500 dark:text-neutral-400">
+                <span>Load per effort ({loadUnit === 'bw-pct' ? '% BW' : loadUnit === 'torque-nm' ? 'N·m' : loadUnit === 'monark-kp' ? 'kp' : 'W'})</span>
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isConfigLocked}
+                    onClick={() => handleApplyProgressiveStep(0)}
+                    className="px-1.5 py-0.5 rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 disabled:opacity-50"
+                    title="Copy Effort #1 load to every bout"
+                  >
+                    Copy #1
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isConfigLocked}
+                    onClick={() => handleApplyProgressiveStep(0.1)}
+                    className="px-1.5 py-0.5 rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 disabled:opacity-50"
+                    title="Increase load by +10% on each successive effort"
+                  >
+                    +10% Ramp
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-0.5">
+                {Array.from({ length: config.effortCount }, (_, idx) => {
+                  const val = resolveHiitEffortValue(config, idx, resistanceFactorPct);
+                  return (
+                    <div key={idx} className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400 w-7 shrink-0">
+                        #{idx + 1}
+                      </span>
+                      <input
+                        type="number"
+                        min={loadUnit === 'fixed-watts' ? 50 : loadUnit === 'monark-kp' ? 0.5 : loadUnit === 'torque-nm' ? 5 : 0.5}
+                        max={loadUnit === 'fixed-watts' ? 2000 : loadUnit === 'monark-kp' ? 20 : loadUnit === 'torque-nm' ? 160 : 20}
+                        step={loadUnit === 'fixed-watts' ? 10 : loadUnit === 'monark-kp' ? 0.25 : loadUnit === 'torque-nm' ? 1 : 0.5}
+                        disabled={isConfigLocked}
+                        value={val}
+                        onChange={(e) => {
+                          const parsed = parseFloat(e.target.value);
+                          if (!Number.isNaN(parsed) && parsed > 0) {
+                            handlePerEffortChange(idx, parsed);
+                          }
+                        }}
+                        className="w-full px-2 py-1 text-xs font-mono tabular-nums rounded bg-neutral-50 dark:bg-[#0B0B0E] border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:outline-none focus:border-[#9B1B2B] disabled:opacity-60"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-neutral-100 dark:border-neutral-800/80 text-[11px] font-mono tabular-nums">
-            <div>
-              <div className="text-neutral-400 dark:text-neutral-500">Sprint Torque</div>
-              <div className="text-neutral-800 dark:text-neutral-200 font-semibold">
-                {wingateLoad.crankTorqueNm.toFixed(1)} N·m ({wingateLoad.monarkKp.toFixed(2)} kp)
-              </div>
-            </div>
-            <div>
-              <div className="text-neutral-400 dark:text-neutral-500">Ref @ 100 RPM</div>
-              <div className="text-neutral-800 dark:text-neutral-200 font-semibold">
-                {Math.round(wingateLoad.powerAt100RpmW)} W
-              </div>
-            </div>
+            {loadUnit === 'fixed-watts' ? (
+              <>
+                <div>
+                  <div className="text-neutral-400 dark:text-neutral-500">Control Mode</div>
+                  <div className="text-neutral-800 dark:text-neutral-200 font-semibold">
+                    Fixed ERG Watts
+                  </div>
+                </div>
+                <div>
+                  <div className="text-neutral-400 dark:text-neutral-500">Effort 1 Target</div>
+                  <div className="text-neutral-800 dark:text-neutral-200 font-semibold">
+                    {formatHiitLoadValue('fixed-watts', resolveHiitEffortValue(config, 0, resistanceFactorPct))}
+                  </div>
+                </div>
+              </>
+            ) : (
+              (() => {
+                const eff1Val = resolveHiitEffortValue(config, 0, resistanceFactorPct);
+                const eff1Torque =
+                  loadUnit === 'torque-nm'
+                    ? eff1Val
+                    : loadUnit === 'monark-kp'
+                      ? monarkKpToTorqueNm(eff1Val)
+                      : calculateWingateLoad(subject.weightKg, eff1Val).crankTorqueNm;
+                const eff1Kp = torqueNmToMonarkKp(eff1Torque);
+                const eff1RefW = (eff1Torque * 2 * Math.PI * 100) / 60;
+                return (
+                  <>
+                    <div>
+                      <div className="text-neutral-400 dark:text-neutral-500">
+                        {loadPattern === 'per-effort' ? 'Effort 1 Torque' : 'Sprint Torque'}
+                      </div>
+                      <div className="text-neutral-800 dark:text-neutral-200 font-semibold">
+                        {eff1Torque.toFixed(1)} N·m ({eff1Kp.toFixed(2)} kp)
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-neutral-400 dark:text-neutral-500">Ref @ 100 RPM</div>
+                      <div className="text-neutral-800 dark:text-neutral-200 font-semibold">
+                        {Math.round(eff1RefW)} W
+                      </div>
+                    </div>
+                  </>
+                );
+              })()
+            )}
           </div>
         </div>
 
@@ -1190,7 +1438,7 @@ export const HiitTrainingView: React.FC<HiitTrainingViewProps> = ({
           samples={activeRunContext === 'training' ? recordedSamples : []}
           stages={chartStages}
           weightKg={subject.weightKg}
-          targetTorqueNm={wingateLoad.crankTorqueNm}
+          targetTorqueNm={effectiveChartTargetTorqueNm}
           targetPowerW={tracker.targetPowerW}
           targetPowerLabel={`Maintain ${tracker.targetLabel}`}
           plannedDurationSec={
