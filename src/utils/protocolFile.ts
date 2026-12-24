@@ -40,6 +40,7 @@ const VALID_STAGE_TYPES: ReadonlySet<StageType> = new Set([
 
 const VALID_LOAD_MODES: ReadonlySet<StageLoadMode> = new Set([
   'bw-factor',
+  'fixed-torque',
   'fixed-watts',
   'unloaded',
 ]);
@@ -143,6 +144,11 @@ export function parseProtocolFile(rawJson: string): ImportedProtocolPayload {
         ? Math.max(0, Math.min(2000, Math.round(s.targetWatts)))
         : 100;
 
+    const targetTorqueNm =
+      typeof s.targetTorqueNm === 'number' && Number.isFinite(s.targetTorqueNm)
+        ? Number(Math.max(5, Math.min(160, s.targetTorqueNm)).toFixed(2))
+        : undefined;
+
     stages.push({
       id: `imp-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
       name:
@@ -153,6 +159,7 @@ export function parseProtocolFile(rawJson: string): ImportedProtocolPayload {
       durationSec,
       loadMode,
       bwFactorPct,
+      ...(targetTorqueNm !== undefined ? { targetTorqueNm } : {}),
       targetWatts,
     });
   });

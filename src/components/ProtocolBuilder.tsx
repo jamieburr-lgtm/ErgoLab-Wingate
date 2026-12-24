@@ -300,7 +300,7 @@ export const ProtocolBuilder: React.FC<ProtocolBuilderProps> = ({
               <div
                 key={st.id}
                 style={{ width: `${Math.max(3, pct)}%` }}
-                title={`${st.name}: ${st.durationSec}s (${st.loadMode === 'bw-factor' ? `${st.bwFactorPct ?? activeResistanceFactorPct}% BW` : st.loadMode === 'fixed-watts' ? `${st.targetWatts} W` : 'Unloaded'})`}
+                title={`${st.name}: ${st.durationSec}s (${st.loadMode === 'bw-factor' ? `${st.bwFactorPct ?? activeResistanceFactorPct}% BW` : st.loadMode === 'fixed-torque' ? `${st.targetTorqueNm ?? 50} N·m` : st.loadMode === 'fixed-watts' ? `${st.targetWatts} W` : 'Unloaded'})`}
                 className={`${STAGE_TYPE_COLORS[st.type]} h-full rounded-[2px] flex items-center justify-center px-1 overflow-hidden`}
               >
                 {pct > 10 && (
@@ -509,12 +509,19 @@ export const ProtocolBuilder: React.FC<ProtocolBuilderProps> = ({
                       <select
                         value={stage.loadMode}
                         disabled={protocolMode === 'wingate-30s'}
-                        onChange={(e) =>
-                          updateStage(idx, { loadMode: e.target.value as StageLoadMode })
-                        }
+                        onChange={(e) => {
+                          const nextMode = e.target.value as StageLoadMode;
+                          updateStage(idx, {
+                            loadMode: nextMode,
+                            ...(nextMode === 'fixed-torque' && !stage.targetTorqueNm
+                              ? { targetTorqueNm: 50 }
+                              : {}),
+                          });
+                        }}
                         className="px-2 py-1 rounded bg-neutral-50 dark:bg-[#0B0B0E] border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:outline-none focus:border-[#9B1B2B] disabled:opacity-70"
                       >
                         <option value="bw-factor">% Body Weight</option>
+                        <option value="fixed-torque">Fixed Torque (N·m)</option>
                         <option value="fixed-watts">Fixed Watts (ERG)</option>
                         <option value="unloaded">Unloaded Spin</option>
                       </select>
@@ -522,6 +529,26 @@ export const ProtocolBuilder: React.FC<ProtocolBuilderProps> = ({
                     <td className="py-2.5 px-3">
                       {stage.loadMode === 'unloaded' ? (
                         <span className="font-mono text-slate-400">Minimal flywheel load</span>
+                      ) : stage.loadMode === 'fixed-torque' ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min={5}
+                            max={160}
+                            step={1}
+                            value={stage.targetTorqueNm ?? 50}
+                            onChange={(e) =>
+                              updateStage(idx, {
+                                targetTorqueNm: Math.max(
+                                  5,
+                                  Math.min(160, parseFloat(e.target.value) || 50)
+                                ),
+                              })
+                            }
+                            className="w-20 px-2 py-1 font-mono tabular-nums rounded bg-neutral-50 dark:bg-[#0B0B0E] border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:outline-none focus:border-[#9B1B2B]"
+                          />
+                          <span className="font-mono text-slate-500">N·m</span>
+                        </div>
                       ) : stage.loadMode === 'fixed-watts' ? (
                         <div className="inline-flex items-center gap-1.5">
                           <input

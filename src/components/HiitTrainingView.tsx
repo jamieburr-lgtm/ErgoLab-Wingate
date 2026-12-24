@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   BarChart3,
   Download,
@@ -131,6 +131,11 @@ export const HiitTrainingView: React.FC<HiitTrainingViewProps> = ({
 
   const loadUnit: HiitLoadUnit = config.loadUnit || 'bw-pct';
   const loadPattern: HiitLoadPattern = config.loadPattern || 'uniform';
+  const [showLoadOptions, setShowLoadOptions] = useState(
+    () => (config.loadUnit || 'bw-pct') !== 'bw-pct' || (config.loadPattern || 'uniform') !== 'uniform'
+  );
+  const loadOptionsExpanded =
+    showLoadOptions || loadUnit !== 'bw-pct' || loadPattern !== 'uniform';
 
   // Effective reference torque for the HIIT TelemetryChart target line (undefined when running fixed-watts intervals)
   const effectiveChartTargetTorqueNm = useMemo(() => {
@@ -568,73 +573,96 @@ export const HiitTrainingView: React.FC<HiitTrainingViewProps> = ({
         </div>
 
         {/* 3. Wingate / Custom HIIT Effort Load */}
-        <div className="p-4 space-y-3">
-          <div className="flex items-center justify-between text-xs">
+        <div className="p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
             <span className="font-semibold text-neutral-800 dark:text-neutral-200">
               All-Out Effort Load
             </span>
-            <span className="font-mono text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400">
-              {subject.name || 'Athlete'} ·{' '}
-              {subject.weightUnit === 'kg'
-                ? `${subject.weightKg.toFixed(1)} kg`
-                : `${kgToLbs(subject.weightKg)} lb`}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400">
+                {subject.weightUnit === 'kg'
+                  ? `${subject.weightKg.toFixed(1)} kg`
+                  : `${kgToLbs(subject.weightKg)} lb`}
+              </span>
+              <button
+                type="button"
+                disabled={isConfigLocked}
+                onClick={() => {
+                  if (loadOptionsExpanded && (loadUnit !== 'bw-pct' || loadPattern !== 'uniform')) {
+                    onUpdateConfig({ loadUnit: 'bw-pct', loadPattern: 'uniform' });
+                    setShowLoadOptions(false);
+                  } else {
+                    setShowLoadOptions((v) => !v);
+                  }
+                }}
+                className="text-[11px] font-medium text-[#9B1B2B] dark:text-[#E64559] hover:underline whitespace-nowrap disabled:opacity-50"
+                title="Switch between % BW, N·m, kp, or Watts, or assign different loads per effort"
+              >
+                {loadOptionsExpanded
+                  ? loadUnit !== 'bw-pct' || loadPattern !== 'uniform'
+                    ? 'Reset % BW'
+                    : 'Simple'
+                  : 'Custom load…'}
+              </button>
+            </div>
           </div>
 
-          {/* Load Unit & Uniform vs. Per-Effort Selector */}
-          <div className="grid grid-cols-1 gap-2">
-            <div className="inline-flex rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0B0B0E] p-0.5 text-[11px] font-mono">
-              {(
-                [
-                  { id: 'bw-pct', label: '% BW' },
-                  { id: 'torque-nm', label: 'N·m' },
-                  { id: 'monark-kp', label: 'kp' },
-                  { id: 'fixed-watts', label: 'Watts' },
-                ] as const
-              ).map((u) => (
+          {/* Progressive Disclosure: Load Unit & Uniform vs. Per-Effort Selector */}
+          {loadOptionsExpanded && (
+            <div className="grid grid-cols-1 gap-2 pt-0.5">
+              <div className="inline-flex rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0B0B0E] p-0.5 text-[11px] font-mono">
+                {(
+                  [
+                    { id: 'bw-pct', label: '% BW' },
+                    { id: 'torque-nm', label: 'N·m' },
+                    { id: 'monark-kp', label: 'kp' },
+                    { id: 'fixed-watts', label: 'Watts' },
+                  ] as const
+                ).map((u) => (
+                  <button
+                    key={u.id}
+                    type="button"
+                    disabled={isConfigLocked}
+                    onClick={() => handleSelectLoadUnit(u.id)}
+                    className={`flex-1 py-1 px-1.5 rounded font-semibold transition-colors disabled:opacity-55 ${
+                      loadUnit === u.id
+                        ? 'bg-[#9B1B2B] text-white'
+                        : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
+                    }`}
+                  >
+                    {u.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="inline-flex rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0B0B0E] p-0.5 text-[11px]">
                 <button
-                  key={u.id}
                   type="button"
                   disabled={isConfigLocked}
-                  onClick={() => handleSelectLoadUnit(u.id)}
-                  className={`flex-1 py-1 px-1.5 rounded font-semibold transition-colors disabled:opacity-55 ${
-                    loadUnit === u.id
-                      ? 'bg-[#9B1B2B] text-white'
+                  onClick={() => handleSelectLoadPattern('uniform')}
+                  className={`flex-1 py-1 px-2 rounded font-medium transition-colors disabled:opacity-55 ${
+                    loadPattern === 'uniform'
+                      ? 'bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900'
                       : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
                   }`}
                 >
-                  {u.label}
+                  Same Each Effort
                 </button>
-              ))}
+                <button
+                  type="button"
+                  disabled={isConfigLocked}
+                  onClick={() => handleSelectLoadPattern('per-effort')}
+                  className={`flex-1 py-1 px-2 rounded font-medium transition-colors disabled:opacity-55 ${
+                    loadPattern === 'per-effort'
+                      ? 'bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900'
+                      : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
+                  }`}
+                >
+                  Per-Effort Loads
+                </button>
+              </div>
             </div>
-
-            <div className="inline-flex rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0B0B0E] p-0.5 text-[11px]">
-              <button
-                type="button"
-                disabled={isConfigLocked}
-                onClick={() => handleSelectLoadPattern('uniform')}
-                className={`flex-1 py-1 px-2 rounded font-medium transition-colors disabled:opacity-55 ${
-                  loadPattern === 'uniform'
-                    ? 'bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900'
-                    : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
-                }`}
-              >
-                Same Each Effort
-              </button>
-              <button
-                type="button"
-                disabled={isConfigLocked}
-                onClick={() => handleSelectLoadPattern('per-effort')}
-                className={`flex-1 py-1 px-2 rounded font-medium transition-colors disabled:opacity-55 ${
-                  loadPattern === 'per-effort'
-                    ? 'bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900'
-                    : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
-                }`}
-              >
-                Per-Effort Loads
-              </button>
-            </div>
-          </div>
+          )}
 
           {loadPattern === 'uniform' ? (
             loadUnit === 'bw-pct' ? (

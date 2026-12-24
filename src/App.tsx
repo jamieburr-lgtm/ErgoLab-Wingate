@@ -76,6 +76,7 @@ import {
 } from './utils/defaultProtocols';
 import { labAudio } from './utils/audioCues';
 import { createPrecisionInterval } from './utils/workerTimer';
+import { applyPendingPwaUpdate, subscribePwaUpdate } from './utils/pwaUpdate';
 import { useWakeLock } from './hooks/useWakeLock';
 import { TelemetryChart } from './components/TelemetryChart';
 import { HardwareModal } from './components/HardwareModal';
@@ -133,6 +134,15 @@ export default function App() {
       return false;
     }
   });
+  const [autoExportCsv, setAutoExportCsv] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('wingatelab_auto_export_csv_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [pwaUpdateReady, setPwaUpdateReady] = useState<boolean>(false);
+  const [pwaUpdateDismissed, setPwaUpdateDismissed] = useState<boolean>(false);
   const [labBranding, setLabBranding] = useState<LabBrandingConfig>(() => loadLabBranding());
   const [aboutModalTab, setAboutModalTab] = useState<AboutLabModalTab | null>(null);
   const [labGuideOpen, setLabGuideOpen] = useState(false);
@@ -331,6 +341,9 @@ export default function App() {
   const deviceInfoRef = useRef(deviceInfo);
   deviceInfoRef.current = deviceInfo;
 
+  const autoExportCsvRef = useRef(autoExportCsv);
+  autoExportCsvRef.current = autoExportCsv;
+
   // Apply theme class to <html>
   useEffect(() => {
     const root = document.documentElement;
@@ -352,6 +365,24 @@ export default function App() {
       // Ignore storage errors
     }
   }, [largeText]);
+
+  // Persist optional Auto-Download CSV on test completion
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('wingatelab_auto_export_csv_v1', autoExportCsv ? 'true' : 'false');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [autoExportCsv]);
+
+  // Listen for opt-in PWA service worker updates (never silently reloads mid-study)
+  useEffect(() => {
+    return subscribePwaUpdate((available) => {
+      if (available) {
+        setPwaUpdateReady(true);
+      }
+    });
+  }, []);
 
   // Persist user preferences offline
   useEffect(() => {
@@ -672,6 +703,12 @@ export default function App() {
 
     setSessions((prev) => [newSession, ...prev]);
     setSelectedAnalysisId(newSession.id);
+
+    if (autoExportCsvRef.current) {
+      setTimeout(() => {
+        exportSessionToCSV(newSession);
+      }, 150);
+    }
 
     trackEvent('sprint_completed', {
       protocol_mode: isHiitRun ? 'hiit' : protocolModeRef.current,
@@ -1821,6 +1858,36 @@ export default function App() {
         </div>
       )}
 
+      {/* Opt-In PWA Update Banner (lets labs freeze their build mid-study instead of auto-updating) */}
+      {pwaUpdateReady && !pwaUpdateDismissed && testState !== 'running' && (
+        <div className="border-b border-sky-500/35 bg-sky-500/10 px-6 py-2 no-print">
+          <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-sky-950 dark:text-sky-100">
+              <strong>New WingateLab update available.</strong>{' '}
+              <span className="text-sky-900/80 dark:text-sky-200/85">
+                Reload to update, or dismiss to stay frozen on v{SOFTWARE_VERSION} during an active study.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => applyPendingPwaUpdate()}
+                className="px-2.5 py-1 text-xs font-semibold rounded bg-sky-600 hover:bg-sky-500 text-white transition-colors"
+              >
+                Update &amp; Reload
+              </button>
+              <button
+                type="button"
+                onClick={() => setPwaUpdateDismissed(true)}
+                className="px-2.5 py-1 text-xs font-medium rounded border border-sky-500/40 text-sky-900 dark:text-sky-200 hover:bg-sky-500/15 transition-colors"
+              >
+                Stay on v{SOFTWARE_VERSION}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* MAIN VIEWPORT CONTENT */}
       <main className="flex-1">
         {view === 'console' && (
@@ -1890,9 +1957,11 @@ export default function App() {
                           {st.durationSec}s ·{' '}
                           {st.loadMode === 'bw-factor'
                             ? `${st.bwFactorPct ?? resistanceFactorPct}%`
-                            : st.loadMode === 'fixed-watts'
-                              ? `${st.targetWatts}W`
-                              : 'Spin'}
+                            : st.loadMode === 'fixed-torque'
+                              ? `${st.targetTorqueNm ?? 50} N·m`
+                              : st.loadMode === 'fixed-watts'
+                                ? `${st.targetWatts}W`
+                                : 'Spin'}
                         </span>
                       </div>
                     );
@@ -1953,6 +2022,7 @@ export default function App() {
                       type="text"
                       disabled={testState === 'running'}
                       value={subject.name}
+                      placeholder="Optional (or ID only)"
                       onChange={(e) => setSubject((p) => ({ ...p, name: e.target.value }))}
                       className="w-full px-2.5 py-1.5 text-xs rounded-md bg-neutral-50 dark:bg-[#0B0B0E] border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:outline-none focus:border-[#9B1B2B] disabled:opacity-60"
                     />
@@ -1965,6 +2035,7 @@ export default function App() {
                       type="text"
                       disabled={testState === 'running'}
                       value={subject.subjectId}
+                      placeholder="e.g. SUB-01"
                       onChange={(e) => setSubject((p) => ({ ...p, subjectId: e.target.value }))}
                       className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-neutral-50 dark:bg-[#0B0B0E] border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:outline-none focus:border-[#9B1B2B] disabled:opacity-60"
                     />
@@ -2361,9 +2432,10 @@ export default function App() {
 
                       <div
                         className="flex items-center gap-1.5 truncate"
-                        title="Verify subject name and body mass before starting"
+                        title="Verify subject identifier (Name or Subject ID) and body mass before starting"
                       >
-                        {subject.weightKg >= 25 && subject.name.trim().length > 0 ? (
+                        {subject.weightKg >= 25 &&
+                        (subject.name.trim().length > 0 || subject.subjectId.trim().length > 0) ? (
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                         ) : (
                           <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -2428,6 +2500,21 @@ export default function App() {
                     </div>
                   </div>
                 )}
+
+                <label className="flex items-center justify-between gap-2 px-1 text-[11px] text-neutral-600 dark:text-neutral-400 cursor-pointer select-none">
+                  <span className="inline-flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={autoExportCsv}
+                      onChange={(e) => setAutoExportCsv(e.target.checked)}
+                      className="rounded border-neutral-300 dark:border-neutral-700 accent-[#9B1B2B]"
+                    />
+                    Auto-download CSV when test finishes
+                  </span>
+                  <span className="font-mono text-[10px] text-neutral-400 dark:text-neutral-500">
+                    Backup
+                  </span>
+                </label>
 
                 {needsHardwarePrompt && bikeState !== 'connected' && (
                   <div className="p-3 rounded-md bg-[#F5A623]/12 border border-[#F5A623]/40 space-y-2">
