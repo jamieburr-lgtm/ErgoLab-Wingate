@@ -89,6 +89,20 @@ export interface WingateNormTier {
   tier: 'elite' | 'high' | 'above-avg' | 'average' | 'below-avg';
 }
 
+export const WINGATE_NORM_THRESHOLDS: Record<
+  'M' | 'F',
+  Record<'peak' | 'mean', readonly [number, number, number, number]>
+> = {
+  M: {
+    peak: [13.7, 11.8, 10.4, 9.2],
+    mean: [10.2, 9.1, 8.2, 7.4],
+  },
+  F: {
+    peak: [10.9, 9.6, 8.6, 7.6],
+    mean: [8.2, 7.4, 6.7, 6.0],
+  },
+};
+
 /**
  * Evaluates Relative Peak Power (5s W/kg) or Relative Mean Power (30s W/kg)
  * against published collegiate / young-adult Wingate Anaerobic Test norms (Maud & Shultz; Zupan et al.).
@@ -102,18 +116,7 @@ export function evaluateWingateNorms(
     return null;
   }
 
-  const thresholds: Record<'M' | 'F', Record<'peak' | 'mean', [number, number, number, number]>> = {
-    M: {
-      peak: [13.7, 11.8, 10.4, 9.2],
-      mean: [10.2, 9.1, 8.2, 7.4],
-    },
-    F: {
-      peak: [10.9, 9.6, 8.6, 7.6],
-      mean: [8.2, 7.4, 6.7, 6.0],
-    },
-  };
-
-  const [t90, t75, t55, t35] = thresholds[sex][metric];
+  const [t90, t75, t55, t35] = WINGATE_NORM_THRESHOLDS[sex][metric];
   if (relativeWkg >= t90) {
     return { label: 'Elite', percentileRange: '≥90th pct', tier: 'elite' };
   }

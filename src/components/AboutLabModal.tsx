@@ -7,6 +7,7 @@ import {
   Copy,
   ExternalLink,
   ImagePlus,
+  RefreshCw,
   ShieldCheck,
   Trash2,
   X,
@@ -17,6 +18,7 @@ import {
   GUELPH_HPL_PRESET,
   ORIGIN_LAB_FULL,
   SOFTWARE_NAME,
+  SOFTWARE_VERSION,
   getActiveLabLogoSrc,
   getApaCitation,
   getBibtexCitation,
@@ -25,6 +27,7 @@ import {
   type LabBrandingConfig,
 } from '../utils/labBranding';
 import { isAnalyticsOptedOut, setAnalyticsOptOut, trackEvent } from '../utils/analytics';
+import { applyPendingPwaUpdate } from '../utils/pwaUpdate';
 
 export type AboutLabModalTab = 'about' | 'branding';
 
@@ -34,6 +37,10 @@ interface AboutLabModalProps {
   onClose: () => void;
   branding: LabBrandingConfig;
   onUpdateBranding: (next: LabBrandingConfig) => void;
+  autoUpdateEnabled: boolean;
+  onToggleAutoUpdate: (enabled: boolean) => void;
+  pwaUpdateReady?: boolean;
+  isTestRunning?: boolean;
 }
 
 export const AboutLabModal: React.FC<AboutLabModalProps> = ({
@@ -42,6 +49,10 @@ export const AboutLabModal: React.FC<AboutLabModalProps> = ({
   onClose,
   branding,
   onUpdateBranding,
+  autoUpdateEnabled,
+  onToggleAutoUpdate,
+  pwaUpdateReady = false,
+  isTestRunning = false,
 }) => {
   const [tab, setTab] = useState<AboutLabModalTab>(initialTab);
   const [copiedKey, setCopiedKey] = useState<'apa' | 'bibtex' | null>(null);
@@ -349,6 +360,55 @@ export const AboutLabModal: React.FC<AboutLabModalProps> = ({
                   </button>
                   <span className="text-[10px] font-mono text-neutral-500 dark:text-neutral-400">
                     {analyticsOptOut ? 'Opted out' : 'Enabled'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Automatic Updates / Study Version Freeze Toggle */}
+              <div className="rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-900/40 p-3 flex items-start justify-between gap-4">
+                <div className="space-y-1 min-w-0">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-white">
+                    <RefreshCw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                    Automatic Updates
+                  </div>
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                    Applies new releases automatically when idle (never mid-test). Pause during
+                    an active trial or longitudinal study to keep this PC locked on v{SOFTWARE_VERSION}.
+                  </p>
+                  {pwaUpdateReady && !isTestRunning && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => applyPendingPwaUpdate(true)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold transition-colors"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        New build ready — Apply &amp; Reload
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className="flex flex-col items-end gap-1 shrink-0 pt-0.5">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoUpdateEnabled}
+                    aria-label="Toggle automatic software updates"
+                    onClick={() => onToggleAutoUpdate(!autoUpdateEnabled)}
+                    className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-[#9B1B2B]/50 ${
+                      autoUpdateEnabled
+                        ? 'bg-emerald-600 dark:bg-emerald-500'
+                        : 'bg-neutral-300 dark:bg-neutral-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                        autoUpdateEnabled ? 'translate-x-4.5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                  <span className="text-[10px] font-mono text-neutral-500 dark:text-neutral-400">
+                    {autoUpdateEnabled ? 'Auto' : 'Paused'}
                   </span>
                 </div>
               </div>

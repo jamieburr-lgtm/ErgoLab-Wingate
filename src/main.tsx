@@ -6,11 +6,14 @@ import { isStandaloneHudWindow } from './utils/hudBroadcast.ts';
 import { notifyPwaUpdateAvailable } from './utils/pwaUpdate.ts';
 import './index.css';
 
-// Register offline-capable service worker with opt-in reload prompt so labs can freeze versions mid-study
+// Register offline-capable service worker; auto-updates when idle unless paused for an active study
 const updateSW = registerSW({
   immediate: true,
   onNeedRefresh() {
     notifyPwaUpdateAvailable(updateSW);
+  },
+  onRegisterError() {
+    // Embedded iframes or strict privacy modes can block service workers; run cleanly without SW
   },
 });
 

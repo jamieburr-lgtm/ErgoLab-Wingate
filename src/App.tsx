@@ -25,6 +25,7 @@ import {
   Sliders,
   Square,
   Sun,
+  Upload,
   Volume2,
   VolumeX,
   X,
@@ -76,7 +77,12 @@ import {
 } from './utils/defaultProtocols';
 import { labAudio } from './utils/audioCues';
 import { createPrecisionInterval } from './utils/workerTimer';
-import { applyPendingPwaUpdate, subscribePwaUpdate } from './utils/pwaUpdate';
+import {
+  applyPendingPwaUpdate,
+  isAutoUpdateEnabled,
+  setAutoUpdateEnabled,
+  subscribePwaUpdate,
+} from './utils/pwaUpdate';
 import { useWakeLock } from './hooks/useWakeLock';
 import { TelemetryChart } from './components/TelemetryChart';
 import { HardwareModal } from './components/HardwareModal';
@@ -120,6 +126,13 @@ import {
 } from './utils/hudBroadcast';
 import { initAnalytics, trackEvent, trackPageview } from './utils/analytics';
 import type { ImportedProtocolPayload } from './utils/protocolFile';
+import { createSampleWingateSession } from './utils/sampleSession';
+import {
+  loadStoredRoster,
+  parseParticipantRosterCSV,
+  saveStoredRoster,
+  type RosterParticipant,
+} from './utils/rosterImport';
 
 type WorkspaceView = 'console' | 'protocols' | 'analysis' | 'sessions' | 'training';
 type TestRunState = 'idle' | 'running' | 'completed';
@@ -142,7 +155,9 @@ export default function App() {
     }
   });
   const [pwaUpdateReady, setPwaUpdateReady] = useState<boolean>(false);
-  const [pwaUpdateDismissed, setPwaUpdateDismissed] = useState<boolean>(false);
+  const [autoUpdateEnabled, setAutoUpdateEnabledState] = useState<boolean>(() =>
+    isAutoUpdateEnabled()
+  );
   const [labBranding, setLabBranding] = useState<LabBrandingConfig>(() => loadLabBranding());
   const [aboutModalTab, setAboutModalTab] = useState<AboutLabModalTab | null>(null);
   const [labGuideOpen, setLabGuideOpen] = useState(false);
@@ -161,6 +176,10 @@ export default function App() {
   const [blindedHud, setBlindedHud] = useState(false);
   const [labQcStamp, setLabQcStamp] = useState<LabQcStamp | undefined>(() => loadLabQcStamp());
   const [loadedReturningNotice, setLoadedReturningNotice] = useState<string | null>(null);
+  const [rosterParticipants, setRosterParticipants] = useState<RosterParticipant[]>(() =>
+    loadStoredRoster()
+  );
+  const rosterFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Privacy-first Umami analytics: manual /wingatelab pageview + app_launch event on startup
   useEffect(() => {
@@ -375,13 +394,31 @@ export default function App() {
     }
   }, [autoExportCsv]);
 
-  // Listen for opt-in PWA service worker updates (never silently reloads mid-study)
+  // Listen for PWA service worker updates
   useEffect(() => {
     return subscribePwaUpdate((available) => {
       if (available) {
         setPwaUpdateReady(true);
       }
     });
+  }, []);
+
+  // Auto-apply updates by default when idle and no recorded trace is on screen;
+  // never interrupts an active test, and respects researcher "Pause for study" toggle.
+  useEffect(() => {
+    if (
+      pwaUpdateReady &&
+      autoUpdateEnabled &&
+      testState === 'idle' &&
+      recordedSamples.length === 0
+    ) {
+      applyPendingPwaUpdate();
+    }
+  }, [pwaUpdateReady, autoUpdateEnabled, testState, recordedSamples.length]);
+
+  const handleToggleAutoUpdate = useCallback((enabled: boolean) => {
+    setAutoUpdateEnabled(enabled);
+    setAutoUpdateEnabledState(enabled);
   }, []);
 
   // Persist user preferences offline
@@ -672,6 +709,37 @@ export default function App() {
 
     const isHiitRun = activeRunContextRef.current === 'training';
     const hc = hiitConfigRef.current;
+    // Resolve effective target torque from the first sprint stage when using fixed-torque,
+    // stage-overridden % BW, or fixed-watts intervals so QC & reports match actual prescribed load.
+    const primarySprintStage = stagesCopy.find((s) => s.type === 'sprint');
+    let effectiveTargetTorqueNm = load.crankTorqueNm;
+    let effectiveMonarkKp = load.monarkKp;
+    let effectiveBrakingForceN = load.brakingForceN;
+    let effectiveFactorPct = factor;
+    if (primarySprintStage) {
+      if (primarySprintStage.loadMode === 'fixed-torque') {
+        effectiveTargetTorqueNm = Math.max(
+          5,
+          Math.min(160, primarySprintStage.targetTorqueNm ?? load.crankTorqueNm)
+        );
+        effectiveMonarkKp = torqueNmToMonarkKp(effectiveTargetTorqueNm);
+        effectiveBrakingForceN = effectiveMonarkKp * 9.80665;
+      } else if (primarySprintStage.loadMode === 'fixed-watts') {
+        effectiveTargetTorqueNm = 0;
+        effectiveMonarkKp = 0;
+        effectiveBrakingForceN = 0;
+      } else if (
+        primarySprintStage.loadMode === 'bw-factor' &&
+        typeof primarySprintStage.bwFactorPct === 'number'
+      ) {
+        effectiveFactorPct = primarySprintStage.bwFactorPct;
+        const stageLoad = calculateWingateLoad(subjCopy.weightKg, effectiveFactorPct);
+        effectiveTargetTorqueNm = stageLoad.crankTorqueNm;
+        effectiveMonarkKp = stageLoad.monarkKp;
+        effectiveBrakingForceN = stageLoad.brakingForceN;
+      }
+    }
+
     const newSession: RecordedSession = {
       id: `sess-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       createdAtIso: new Date().toISOString(),
@@ -688,10 +756,10 @@ export default function App() {
           ? calibrationRef.current.wahooControlMode
           : undefined,
       subject: subjCopy,
-      resistanceFactorPct: factor,
-      brakingForceN: Number(load.brakingForceN.toFixed(2)),
-      monarkKp: Number(load.monarkKp.toFixed(3)),
-      targetCrankTorqueNm: Number(load.crankTorqueNm.toFixed(2)),
+      resistanceFactorPct: effectiveFactorPct,
+      brakingForceN: Number(effectiveBrakingForceN.toFixed(2)),
+      monarkKp: Number(effectiveMonarkKp.toFixed(3)),
+      targetCrankTorqueNm: Number(effectiveTargetTorqueNm.toFixed(2)),
       stages: stagesCopy,
       samples: finalSamples,
       analysis,
@@ -1326,6 +1394,29 @@ export default function App() {
   const handleLoadReturningParticipant = useCallback(
     (participantKey: string) => {
       if (!participantKey) return;
+      if (participantKey.startsWith('roster:')) {
+        const rosterMatch = rosterParticipants.find((p) => p.key === participantKey);
+        if (!rosterMatch) return;
+        const r = rosterMatch.subject;
+        setSubject((curr) => ({
+          ...curr,
+          name: r.name,
+          subjectId: r.subjectId,
+          weightKg: r.weightKg,
+          weightUnit: r.weightUnit || curr.weightUnit,
+          crankLengthMm: r.crankLengthMm || 172.5,
+          seatHeightCm: r.seatHeightCm ?? null,
+          sex: r.sex ?? '',
+          ageYears: r.ageYears ?? null,
+          notes: r.notes || '',
+          rpeBorg: null,
+          lactatePostMmol: null,
+        }));
+        setLoadedReturningNotice(
+          `Loaded ${r.subjectId || r.name} (${r.weightKg.toFixed(1)} kg) from imported CSV roster.`
+        );
+        return;
+      }
       const match = returningParticipants.find((p) => p.key === participantKey);
       if (!match) return;
       const prev = match.subject;
@@ -1349,8 +1440,46 @@ export default function App() {
         `Loaded ID, sex, age & bike fit from ${match.visitCount} prior visit${match.visitCount === 1 ? '' : 's'} — confirm today's body mass.`
       );
     },
-    [returningParticipants]
+    [returningParticipants, rosterParticipants]
   );
+
+  const handleImportRosterFile = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = parseParticipantRosterCSV(String(reader.result || ''));
+        setRosterParticipants(parsed);
+        saveStoredRoster(parsed);
+        setLoadedReturningNotice(
+          `Imported ${parsed.length} participant${parsed.length === 1 ? '' : 's'} into the dropdown — select any athlete to autofill.`
+        );
+      } catch (err) {
+        setLoadedReturningNotice(
+          err instanceof Error ? err.message : 'Could not parse participant CSV file.'
+        );
+      }
+    };
+    reader.readAsText(file);
+  }, []);
+
+  const handleClearRoster = useCallback(() => {
+    setRosterParticipants([]);
+    saveStoredRoster([]);
+    setLoadedReturningNotice(null);
+  }, []);
+
+  const handleLoadSampleSession = useCallback(() => {
+    const sample = createSampleWingateSession();
+    setSessions((prev) => {
+      if (prev.some((s) => s.id === sample.id)) return prev;
+      return [sample, ...prev];
+    });
+    setSelectedAnalysisId(sample.id);
+    setView('analysis');
+  }, []);
 
   const handleToggleBlindedHud = useCallback(() => {
     setBlindedHud((prev) => !prev);
@@ -1858,36 +1987,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Opt-In PWA Update Banner (lets labs freeze their build mid-study instead of auto-updating) */}
-      {pwaUpdateReady && !pwaUpdateDismissed && testState !== 'running' && (
-        <div className="border-b border-sky-500/35 bg-sky-500/10 px-6 py-2 no-print">
-          <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-3">
-            <div className="text-xs text-sky-950 dark:text-sky-100">
-              <strong>New WingateLab update available.</strong>{' '}
-              <span className="text-sky-900/80 dark:text-sky-200/85">
-                Reload to update, or dismiss to stay frozen on v{SOFTWARE_VERSION} during an active study.
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => applyPendingPwaUpdate()}
-                className="px-2.5 py-1 text-xs font-semibold rounded bg-sky-600 hover:bg-sky-500 text-white transition-colors"
-              >
-                Update &amp; Reload
-              </button>
-              <button
-                type="button"
-                onClick={() => setPwaUpdateDismissed(true)}
-                className="px-2.5 py-1 text-xs font-medium rounded border border-sky-500/40 text-sky-900 dark:text-sky-200 hover:bg-sky-500/15 transition-colors"
-              >
-                Stay on v{SOFTWARE_VERSION}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* MAIN VIEWPORT CONTENT */}
       <main className="flex-1">
         {view === 'console' && (
@@ -1976,29 +2075,77 @@ export default function App() {
 
               {/* 2. Subject & Body Weight */}
               <div className="p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-1.5">
                   <h2 className="text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
                     Subject &amp; Body Mass
                   </h2>
-                  {returningParticipants.length > 0 && testState !== 'running' && (
-                    <select
-                      aria-label="Load returning participant"
-                      defaultValue=""
-                      onChange={(e) => {
-                        handleLoadReturningParticipant(e.target.value);
-                        e.target.value = '';
-                      }}
-                      className="max-w-[155px] px-2 py-1 text-[11px] rounded bg-neutral-50 dark:bg-[#0B0B0E] border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 focus:outline-none focus:border-[#9B1B2B]"
-                      title="Auto-fill ID, sex, age, crank length, and seat height from a previous visit"
-                    >
-                      <option value="">Load returning…</option>
-                      {returningParticipants.map((p) => (
-                        <option key={p.key} value={p.key}>
-                          {p.subject.name || p.subject.subjectId}
-                          {p.subject.subjectId && p.subject.name ? ` (${p.subject.subjectId})` : ''}
-                        </option>
-                      ))}
-                    </select>
+                  {testState !== 'running' && (
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <input
+                        ref={rosterFileInputRef}
+                        type="file"
+                        accept=".csv,text/csv"
+                        onChange={handleImportRosterFile}
+                        className="hidden"
+                      />
+                      {(rosterParticipants.length > 0 || returningParticipants.length > 0) && (
+                        <select
+                          aria-label="Load participant from roster or prior visits"
+                          defaultValue=""
+                          onChange={(e) => {
+                            if (e.target.value === '__clear_roster__') {
+                              handleClearRoster();
+                            } else {
+                              handleLoadReturningParticipant(e.target.value);
+                            }
+                            e.target.value = '';
+                          }}
+                          className="max-w-[138px] px-1.5 py-1 text-[11px] rounded bg-neutral-50 dark:bg-[#0B0B0E] border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 focus:outline-none focus:border-[#9B1B2B]"
+                          title="Auto-fill participant profile from an imported CSV roster or previous visits"
+                        >
+                          <option value="">
+                            {rosterParticipants.length > 0
+                              ? `Roster (${rosterParticipants.length})…`
+                              : 'Load returning…'}
+                          </option>
+                          {rosterParticipants.length > 0 && (
+                            <optgroup label="Imported CSV Roster">
+                              {rosterParticipants.map((p) => (
+                                <option key={p.key} value={p.key}>
+                                  {p.subject.subjectId || p.subject.name}
+                                  {p.subject.subjectId && p.subject.name
+                                    ? ` · ${p.subject.name}`
+                                    : ''}{' '}
+                                  ({p.subject.weightKg.toFixed(1)} kg)
+                                </option>
+                              ))}
+                              <option value="__clear_roster__">× Clear imported roster</option>
+                            </optgroup>
+                          )}
+                          {returningParticipants.length > 0 && (
+                            <optgroup label="Prior Visits">
+                              {returningParticipants.map((p) => (
+                                <option key={p.key} value={p.key}>
+                                  {p.subject.name || p.subject.subjectId}
+                                  {p.subject.subjectId && p.subject.name
+                                    ? ` (${p.subject.subjectId})`
+                                    : ''}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </select>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => rosterFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-neutral-500 dark:text-neutral-400 hover:text-[#9B1B2B] dark:hover:text-[#E64559] transition-colors whitespace-nowrap shrink-0"
+                        title="Pre-load participant roster from CSV (columns: Subject ID, Name, Weight kg, Sex, Age)"
+                      >
+                        <Upload className="w-3 h-3" />
+                        CSV
+                      </button>
+                    </div>
                   )}
                 </div>
                 {loadedReturningNotice && (
@@ -2633,10 +2780,16 @@ export default function App() {
                         : testState === 'running' && activeStage
                           ? `${activeStage.name} — ${
                               activeStage.loadMode === 'bw-factor'
-                                ? `${activeStage.bwFactorPct ?? resistanceFactorPct}% BW (${wingateLoad.crankTorqueNm.toFixed(1)} N·m)`
-                                : activeStage.loadMode === 'fixed-watts'
-                                  ? `${activeStage.targetWatts} W ERG`
-                                  : 'Unloaded Spin-Up'
+                                ? (() => {
+                                    const fac = activeStage.bwFactorPct ?? resistanceFactorPct;
+                                    const tq = calculateWingateLoad(subject.weightKg, fac).crankTorqueNm;
+                                    return `${fac}% BW (${tq.toFixed(1)} N·m)`;
+                                  })()
+                                : activeStage.loadMode === 'fixed-torque'
+                                  ? `${(activeStage.targetTorqueNm ?? wingateLoad.crankTorqueNm).toFixed(1)} N·m Fixed Torque`
+                                  : activeStage.loadMode === 'fixed-watts'
+                                    ? `${activeStage.targetWatts} W ERG`
+                                    : 'Unloaded Spin-Up'
                             }`
                           : `${protocolMode === 'wingate-30s' ? 'Standard 30s Wingate' : 'Custom Interval Sequence'} · ${resistanceFactorPct.toFixed(1)}% BW`}
                     </div>
@@ -2813,30 +2966,55 @@ export default function App() {
                   }
                   accent="text-sky-600 dark:text-sky-400"
                 />
-                <LiveMetricTile
-                  label="Applied Resistance"
-                  value={
-                    testState === 'running' && activeStage?.loadMode === 'fixed-watts'
-                      ? String(activeStage.targetWatts)
-                      : testState === 'running' && activeStage?.loadMode === 'unloaded'
-                        ? 'FREE'
-                        : resistanceFactorPct.toFixed(1)
-                  }
-                  unit={
-                    testState === 'running' && activeStage?.loadMode === 'fixed-watts'
-                      ? 'W'
-                      : testState === 'running' && activeStage?.loadMode === 'unloaded'
-                        ? 'SPIN'
-                        : '% BW'
-                  }
-                  detail={
-                    calibration.wahooControlMode === 'dynamic-torque-erg' &&
-                    liveReading.commandedWatts !== undefined
-                      ? `Cmd ${liveReading.commandedWatts} W · ${wingateLoad.monarkKp.toFixed(2)} kp`
-                      : `${wingateLoad.crankTorqueNm.toFixed(1)} N·m · ${wingateLoad.monarkKp.toFixed(2)} kp`
-                  }
-                  activeGlow={isSprintActive ? 'sprint' : isSpinUpActive ? 'spinup' : 'none'}
-                />
+                {(() => {
+                  const isRunningFixedWatts =
+                    testState === 'running' && activeStage?.loadMode === 'fixed-watts';
+                  const isRunningUnloaded =
+                    testState === 'running' && activeStage?.loadMode === 'unloaded';
+                  const isRunningFixedTorque =
+                    testState === 'running' && activeStage?.loadMode === 'fixed-torque';
+                  const stageFac =
+                    testState === 'running' &&
+                    activeStage?.loadMode === 'bw-factor' &&
+                    activeStage.bwFactorPct !== null
+                      ? activeStage.bwFactorPct
+                      : resistanceFactorPct;
+                  const displayTorqueNm = isRunningFixedTorque
+                    ? activeStage?.targetTorqueNm ?? wingateLoad.crankTorqueNm
+                    : calculateWingateLoad(subject.weightKg, stageFac).crankTorqueNm;
+                  const displayKp = torqueNmToMonarkKp(displayTorqueNm);
+
+                  return (
+                    <LiveMetricTile
+                      label="Applied Resistance"
+                      value={
+                        isRunningFixedWatts
+                          ? String(activeStage?.targetWatts ?? 0)
+                          : isRunningUnloaded
+                            ? 'FREE'
+                            : isRunningFixedTorque
+                              ? displayTorqueNm.toFixed(1)
+                              : stageFac.toFixed(1)
+                      }
+                      unit={
+                        isRunningFixedWatts
+                          ? 'W'
+                          : isRunningUnloaded
+                            ? 'SPIN'
+                            : isRunningFixedTorque
+                              ? 'N·m'
+                              : '% BW'
+                      }
+                      detail={
+                        calibration.wahooControlMode === 'dynamic-torque-erg' &&
+                        liveReading.commandedWatts !== undefined
+                          ? `Cmd ${liveReading.commandedWatts} W · ${displayKp.toFixed(2)} kp`
+                          : `${displayTorqueNm.toFixed(1)} N·m · ${displayKp.toFixed(2)} kp`
+                      }
+                      activeGlow={isSprintActive ? 'sprint' : isSpinUpActive ? 'spinup' : 'none'}
+                    />
+                  );
+                })()}
               </div>
 
               {/* Primary Real-Time Multi-Channel Graph */}
@@ -2844,7 +3022,15 @@ export default function App() {
                 samples={activeRunContext === 'console' ? recordedSamples : []}
                 stages={activeRunContext === 'console' ? chartStages : consoleStages}
                 weightKg={subject.weightKg}
-                targetTorqueNm={wingateLoad.crankTorqueNm}
+                targetTorqueNm={
+                  testState === 'running' && activeStage?.loadMode === 'fixed-torque'
+                    ? activeStage.targetTorqueNm ?? wingateLoad.crankTorqueNm
+                    : testState === 'running' &&
+                        activeStage?.loadMode === 'bw-factor' &&
+                        activeStage.bwFactorPct !== null
+                      ? calculateWingateLoad(subject.weightKg, activeStage.bwFactorPct).crankTorqueNm
+                      : wingateLoad.crankTorqueNm
+                }
                 plannedDurationSec={
                   testState === 'completed' && activeRunContext === 'console'
                     ? undefined
@@ -2968,6 +3154,7 @@ export default function App() {
               );
             }}
             onGoToConsole={() => setView('console')}
+            onLoadSampleSession={handleLoadSampleSession}
             labBranding={labBranding}
             onOpenLabBranding={() => setAboutModalTab('branding')}
           />
@@ -2984,6 +3171,7 @@ export default function App() {
               setSessions((prev) => prev.filter((s) => s.id !== id));
               if (selectedAnalysisId === id) setSelectedAnalysisId(null);
             }}
+            onLoadSampleSession={handleLoadSampleSession}
             onImportSessions={(importedList) => {
               const existingIds = new Set(sessions.map((s) => s.id));
               const fresh = importedList.filter((item) => !existingIds.has(item.id));
@@ -3224,6 +3412,10 @@ export default function App() {
         onClose={() => setAboutModalTab(null)}
         branding={labBranding}
         onUpdateBranding={setLabBranding}
+        autoUpdateEnabled={autoUpdateEnabled}
+        onToggleAutoUpdate={handleToggleAutoUpdate}
+        pwaUpdateReady={pwaUpdateReady}
+        isTestRunning={testState === 'running'}
       />
 
       {/* Operator Guide & Printable Quick-Start Lab SOP Modal */}

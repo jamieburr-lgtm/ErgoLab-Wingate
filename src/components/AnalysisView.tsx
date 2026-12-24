@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { RecordedSession, SubjectProfile } from '../types/ergometer';
 import {
+  WINGATE_NORM_THRESHOLDS,
   computeSprintTorqueFidelity,
   evaluateWingateNorms,
   exportSessionToCSV,
@@ -38,6 +39,7 @@ interface AnalysisViewProps {
   onSelectSession: (id: string) => void;
   onUpdateSessionSubject: (sessionId: string, patch: Partial<SubjectProfile>) => void;
   onGoToConsole: () => void;
+  onLoadSampleSession?: () => void;
   labBranding: LabBrandingConfig;
   onOpenLabBranding: () => void;
 }
@@ -48,6 +50,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   onSelectSession,
   onUpdateSessionSubject,
   onGoToConsole,
+  onLoadSampleSession,
   labBranding,
   onOpenLabBranding,
 }) => {
@@ -56,6 +59,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   const [compareSessionId, setCompareSessionId] = useState<string>('');
   const [showTorqueQc, setShowTorqueQc] = useState(false);
   const [reportMode, setReportMode] = useState<'researcher' | 'athlete'>('researcher');
+  const [normRefSexFallback, setNormRefSexFallback] = useState<'M' | 'F'>('M');
 
   // Sort candidate comparison trials with same Subject ID / name first
   const comparisonCandidates = useMemo(() => {
@@ -99,7 +103,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
           <p className="text-sm text-neutral-500 dark:text-neutral-400 max-w-md mx-auto">
             Complete a 30-second Wingate or Custom Interval test in the Console (using a connected Wahoo KICKR Bike, Lode, Velotron, or Bench Simulator) to analyze peak power, fatigue index, and 5-second splits.
           </p>
-          <div className="pt-2">
+          <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
             <button
               type="button"
               onClick={onGoToConsole}
@@ -107,6 +111,15 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
             >
               Return to Test Console
             </button>
+            {onLoadSampleSession && (
+              <button
+                type="button"
+                onClick={onLoadSampleSession}
+                className="px-4 py-2 text-xs font-semibold rounded-md border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
+              >
+                Load Sample 30s Wingate
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -177,7 +190,8 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
               </span>
             </div>
             <h1 className="text-xl font-semibold text-neutral-900 dark:text-neutral-100 mt-1">
-              {session.subject.name || 'Unnamed Subject'} — {session.protocolName}
+              {session.subject.name || session.subject.subjectId || 'Unnamed Subject'} —{' '}
+              {session.protocolName}
             </h1>
             <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400 font-mono mt-1">
               <span>{new Date(session.createdAtIso).toLocaleString()}</span>
@@ -185,7 +199,16 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
               <span>{session.deviceName}</span>
               <span aria-hidden="true">·</span>
               <span>
-                {session.resistanceFactorPct.toFixed(2)}% BW ({session.targetCrankTorqueNm.toFixed(1)} N·m)
+                {(() => {
+                  const firstSprint = session.stages.find((s) => s.type === 'sprint');
+                  if (firstSprint?.loadMode === 'fixed-torque') {
+                    return `Fixed Torque (${session.targetCrankTorqueNm.toFixed(1)} N·m)`;
+                  }
+                  if (firstSprint?.loadMode === 'fixed-watts') {
+                    return `Fixed ERG (${firstSprint.targetWatts} W)`;
+                  }
+                  return `${session.resistanceFactorPct.toFixed(2)}% BW (${session.targetCrankTorqueNm.toFixed(1)} N·m)`;
+                })()}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-500 dark:text-neutral-400 mt-1 font-mono tabular-nums">
@@ -239,7 +262,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
             >
               {allSessions.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.subject.name} · {s.resistanceFactorPct}% BW ·{' '}
+                  {s.subject.name || s.subject.subjectId || 'Unnamed'} · {s.resistanceFactorPct}% BW ·{' '}
                   {new Date(s.createdAtIso).toLocaleDateString()}
                 </option>
               ))}
@@ -381,6 +404,71 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
               hasSprintData={session.samples.some((s) => s.stageType === 'sprint')}
             />
           </div>
+
+          {/* Visual Normative W/kg Benchmark Bands (shown for standard 30s Wingate efforts) */}
+          {activeSprint.durationSec >= 25 && activeSprint.durationSec <= 36 && (() => {
+            const hasExplicitSex = session.subject.sex === 'M' || session.subject.sex === 'F';
+            const refSex: 'M' | 'F' = hasExplicitSex
+              ? (session.subject.sex as 'M' | 'F')
+              : normRefSexFallback;
+            const refPeakNorm = evaluateWingateNorms(activeSprint.peakPowerRelativeWkg, 'peak', refSex);
+            const refMeanNorm = evaluateWingateNorms(activeSprint.meanPowerRelativeWkg, 'mean', refSex);
+            return (
+              <div className="bg-white dark:bg-[#141418] border border-neutral-200 dark:border-neutral-800 rounded-lg p-4 space-y-3.5 print-avoid-break">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+                      Normative Anaerobic Power Reference ({refSex === 'M' ? 'Male' : 'Female'} 30s Wingate · W/kg)
+                    </h2>
+                    <p className="text-[10.5px] text-neutral-500 dark:text-neutral-400">
+                      Collegiate &amp; young-adult reference tiers (Maud &amp; Shultz, 1989; Zupan et al., 2009)
+                    </p>
+                  </div>
+                  {!hasExplicitSex && (
+                    <div className="inline-flex rounded border border-neutral-300 dark:border-neutral-700 overflow-hidden text-[10.5px] font-mono no-print">
+                      <button
+                        type="button"
+                        onClick={() => setNormRefSexFallback('M')}
+                        className={`px-2 py-0.5 font-semibold ${
+                          refSex === 'M'
+                            ? 'bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900'
+                            : 'text-neutral-500 dark:text-neutral-400'
+                        }`}
+                      >
+                        Male Ref
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNormRefSexFallback('F')}
+                        className={`px-2 py-0.5 font-semibold ${
+                          refSex === 'F'
+                            ? 'bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900'
+                            : 'text-neutral-500 dark:text-neutral-400'
+                        }`}
+                      >
+                        Female Ref
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <NormativeBenchmarkBar
+                    label="Peak Power (5s)"
+                    valueWkg={activeSprint.peakPowerRelativeWkg}
+                    thresholds={WINGATE_NORM_THRESHOLDS[refSex].peak}
+                    norm={refPeakNorm}
+                  />
+                  <NormativeBenchmarkBar
+                    label="Mean Power (30s)"
+                    valueWkg={activeSprint.meanPowerRelativeWkg}
+                    thresholds={WINGATE_NORM_THRESHOLDS[refSex].mean}
+                    norm={refMeanNorm}
+                  />
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Plain-Language Anaerobic Profile Highlights for the Athlete */}
           <div className="bg-white dark:bg-[#141418] border border-neutral-200 dark:border-neutral-800 rounded-lg p-4 space-y-3 print-avoid-break">
@@ -550,7 +638,8 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                 <option value="">No Overlay</option>
                 {comparisonCandidates.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.subject.name} ({s.subject.subjectId || '—'}) · {s.resistanceFactorPct}% BW · Peak{' '}
+                    {s.subject.name || s.subject.subjectId || 'Unnamed'}
+                    {s.subject.name && s.subject.subjectId ? ` (${s.subject.subjectId})` : ''} · {s.resistanceFactorPct}% BW · Peak{' '}
                     {s.analysis.primary.peakPower5sW.toFixed(0)} W ·{' '}
                     {new Date(s.createdAtIso).toLocaleDateString()}
                   </option>
@@ -621,7 +710,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
           comparisonSamples={comparisonSamples}
           comparisonLabel={
             compareSession
-              ? `${compareSession.subject.name} (${compareSession.resistanceFactorPct}% BW · ${new Date(compareSession.createdAtIso).toLocaleDateString()})`
+              ? `${compareSession.subject.name || compareSession.subject.subjectId || 'Comparison'} (${compareSession.resistanceFactorPct}% BW · ${new Date(compareSession.createdAtIso).toLocaleDateString()})`
               : undefined
           }
           height={380}
@@ -1270,6 +1359,102 @@ function MetricCard({
           Set Sex below for norms
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function NormativeBenchmarkBar({
+  label,
+  valueWkg,
+  thresholds,
+  norm,
+}: {
+  label: string;
+  valueWkg: number;
+  thresholds: readonly [number, number, number, number];
+  norm: WingateNormTier | null;
+}) {
+  // thresholds ordered [t90, t75, t55, t35]
+  const [t90, t75, t55, t35] = thresholds;
+  const span = Math.max(1, t90 - t35);
+  const minScale = Math.max(0, t35 - span * 0.35);
+  const maxScale = t90 + span * 0.35;
+  const pct = (v: number) =>
+    Math.max(0, Math.min(100, ((v - minScale) / Math.max(0.1, maxScale - minScale)) * 100));
+
+  const p35 = pct(t35);
+  const p55 = pct(t55);
+  const p75 = pct(t75);
+  const p90 = pct(t90);
+  const markerPct = pct(valueWkg);
+
+  const segments = [
+    { label: 'Below', from: 0, to: p35, color: 'bg-neutral-300 dark:bg-neutral-700' },
+    { label: 'Avg', from: p35, to: p55, color: 'bg-neutral-400/80 dark:bg-neutral-600' },
+    { label: 'Above', from: p55, to: p75, color: 'bg-amber-400/75 dark:bg-amber-500/70' },
+    { label: 'High', from: p75, to: p90, color: 'bg-emerald-500/75 dark:bg-emerald-500/70' },
+    { label: 'Elite', from: p90, to: 100, color: 'bg-[#9B1B2B] dark:bg-[#E64559]' },
+  ];
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-baseline justify-between gap-2 text-xs font-mono tabular-nums">
+        <span className="font-sans font-medium text-neutral-700 dark:text-neutral-300">{label}</span>
+        <span>
+          <strong className="text-neutral-900 dark:text-white">{valueWkg.toFixed(2)} W/kg</strong>
+          {norm && (
+            <span className={`ml-1.5 text-[11px] font-semibold ${NORM_TIER_TEXT[norm.tier]}`}>
+              · {norm.label} ({norm.percentileRange})
+            </span>
+          )}
+        </span>
+      </div>
+
+      <div className="relative pt-1 pb-4">
+        {/* Segmented Reference Bar */}
+        <div className="h-2.5 w-full rounded overflow-hidden flex border border-neutral-200 dark:border-neutral-800">
+          {segments.map((seg) => (
+            <div
+              key={seg.label}
+              style={{ width: `${Math.max(0, seg.to - seg.from)}%` }}
+              className={`${seg.color} h-full border-r border-white/50 dark:border-neutral-950/60 last:border-r-0`}
+              title={seg.label}
+            />
+          ))}
+        </div>
+
+        {/* Athlete Position Marker */}
+        <div
+          style={{ left: `${markerPct}%` }}
+          className="absolute top-0 -translate-x-1/2 flex flex-col items-center pointer-events-none"
+        >
+          <div className="w-2.5 h-4 rounded-xs bg-neutral-950 dark:bg-white border border-white dark:border-neutral-950 shadow-xs" />
+        </div>
+
+        {/* Numeric Threshold Ticks */}
+        <div className="relative mt-1 h-3 text-[9.5px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
+          <span style={{ left: `${p35}%` }} className="absolute -translate-x-1/2">
+            {t35.toFixed(1)}
+          </span>
+          <span style={{ left: `${p55}%` }} className="absolute -translate-x-1/2">
+            {t55.toFixed(1)}
+          </span>
+          <span style={{ left: `${p75}%` }} className="absolute -translate-x-1/2">
+            {t75.toFixed(1)}
+          </span>
+          <span style={{ left: `${p90}%` }} className="absolute -translate-x-1/2 font-semibold text-[#9B1B2B] dark:text-[#E64559]">
+            {t90.toFixed(1)}
+          </span>
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between text-[9.5px] text-neutral-400 dark:text-neutral-500">
+        <span>Below Avg</span>
+        <span>Avg</span>
+        <span>Above Avg</span>
+        <span>Varsity / High</span>
+        <span className="text-[#9B1B2B] dark:text-[#E64559] font-medium">Elite (≥90th)</span>
+      </div>
     </div>
   );
 }

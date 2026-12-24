@@ -227,11 +227,11 @@ export const AthleteHudModal: React.FC<AthleteHudModalProps> = ({
             <div className="text-xs font-mono text-neutral-400 truncate">
               {blindedMode ? (
                 <>
-                  {subject.name || 'Participant'} · Blinded Telemetry Mode
+                  {subject.name || subject.subjectId || 'Participant'} · Blinded Telemetry Mode
                 </>
               ) : (
                 <>
-                  {subject.name || 'Unnamed Athlete'} · {subject.weightKg.toFixed(1)} kg ·{' '}
+                  {subject.name || subject.subjectId || 'Participant'} · {subject.weightKg.toFixed(1)} kg ·{' '}
                   {resistanceFactorPct.toFixed(2)}% BW
                 </>
               )}

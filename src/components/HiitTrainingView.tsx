@@ -945,14 +945,44 @@ export const HiitTrainingView: React.FC<HiitTrainingViewProps> = ({
                   : isTrainingRunning && activeStage
                     ? `${activeStage.name} — ${
                         activeStage.loadMode === 'bw-factor'
-                          ? `All-Out ${resistanceFactorPct.toFixed(1)}% BW (${wingateLoad.crankTorqueNm.toFixed(1)} N·m)`
-                          : activeStage.loadMode === 'fixed-watts'
-                            ? `${activeStage.targetWatts} W Active Recovery`
-                            : activeStage.type === 'spinup'
-                              ? 'Unloaded Spin-Up'
-                              : 'Free-Spin Rest'
+                          ? (() => {
+                              const fac = activeStage.bwFactorPct ?? resistanceFactorPct;
+                              const tq = calculateWingateLoad(subject.weightKg, fac).crankTorqueNm;
+                              return `All-Out ${fac.toFixed(1)}% BW (${tq.toFixed(1)} N·m)`;
+                            })()
+                          : activeStage.loadMode === 'fixed-torque'
+                            ? (() => {
+                                const tq = activeStage.targetTorqueNm ?? wingateLoad.crankTorqueNm;
+                                return `All-Out ${tq.toFixed(1)} N·m (${torqueNmToMonarkKp(tq).toFixed(2)} kp)`;
+                              })()
+                            : activeStage.loadMode === 'fixed-watts'
+                              ? activeStage.type === 'sprint'
+                                ? `All-Out ${activeStage.targetWatts} W ERG`
+                                : `${activeStage.targetWatts} W ${
+                                    activeStage.type === 'warmup'
+                                      ? 'Warm-Up'
+                                      : activeStage.type === 'cooldown'
+                                        ? 'Cool-Down'
+                                        : 'Active Recovery'
+                                  }`
+                              : activeStage.type === 'spinup'
+                                ? 'Unloaded Spin-Up'
+                                : 'Free-Spin Rest'
                       }`
-                    : `Ready for ${config.effortCount} All-Out Efforts at ${resistanceFactorPct.toFixed(1)}% BW`}
+                    : loadPattern === 'per-effort'
+                      ? `Ready for ${config.effortCount} Efforts (Custom Per-Effort ${
+                          loadUnit === 'bw-pct'
+                            ? '% BW'
+                            : loadUnit === 'torque-nm'
+                              ? 'N·m'
+                              : loadUnit === 'monark-kp'
+                                ? 'kp'
+                                : 'W'
+                        })`
+                      : `Ready for ${config.effortCount} All-Out Efforts at ${formatHiitLoadValue(
+                          loadUnit,
+                          resolveHiitEffortValue(config, 0, resistanceFactorPct)
+                        )}`}
               </div>
             </div>
 

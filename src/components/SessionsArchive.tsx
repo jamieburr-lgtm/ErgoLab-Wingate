@@ -22,6 +22,7 @@ interface SessionsArchiveProps {
   onInspectSession: (id: string) => void;
   onDeleteSession: (id: string) => void;
   onImportSessions: (imported: RecordedSession[]) => number;
+  onLoadSampleSession?: () => void;
 }
 
 export const SessionsArchive: React.FC<SessionsArchiveProps> = ({
@@ -29,6 +30,7 @@ export const SessionsArchive: React.FC<SessionsArchiveProps> = ({
   onInspectSession,
   onDeleteSession,
   onImportSessions,
+  onLoadSampleSession,
 }) => {
   const [query, setQuery] = useState('');
   const [importStatus, setImportStatus] = useState<{ type: 'ok' | 'err'; message: string } | null>(
@@ -171,10 +173,23 @@ export const SessionsArchive: React.FC<SessionsArchiveProps> = ({
 
       <div className="bg-white dark:bg-[#141418] border border-neutral-200 dark:border-neutral-800 rounded-lg overflow-hidden">
         {filtered.length === 0 ? (
-          <div className="p-12 text-center text-sm text-neutral-500 dark:text-neutral-400">
-            {sessions.length === 0
-              ? 'No sessions recorded yet. Run a Wingate test from the Console to archive results here.'
-              : 'No archived sessions match your filter.'}
+          <div className="p-12 text-center text-sm text-neutral-500 dark:text-neutral-400 space-y-3">
+            <div>
+              {sessions.length === 0
+                ? 'No sessions recorded yet. Run a Wingate test from the Console to archive results here.'
+                : 'No archived sessions match your filter.'}
+            </div>
+            {sessions.length === 0 && onLoadSampleSession && (
+              <div>
+                <button
+                  type="button"
+                  onClick={onLoadSampleSession}
+                  className="px-4 py-2 text-xs font-semibold rounded-md border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
+                >
+                  Load Sample 30s Wingate
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -208,10 +223,12 @@ export const SessionsArchive: React.FC<SessionsArchiveProps> = ({
                     </td>
                     <td className="py-3 px-4 font-sans font-medium text-neutral-900 dark:text-neutral-100 whitespace-nowrap">
                       <div>
-                        {s.subject.name || 'Unnamed'}{' '}
-                        <span className="text-[11px] font-mono text-neutral-400">
-                          {s.subject.subjectId}
-                        </span>
+                        {s.subject.name || s.subject.subjectId || 'Unnamed'}{' '}
+                        {s.subject.name && s.subject.subjectId && (
+                          <span className="text-[11px] font-mono text-neutral-400">
+                            {s.subject.subjectId}
+                          </span>
+                        )}
                       </div>
                       {s.subject.notes && (
                         <div className="text-[11px] font-normal text-neutral-500 dark:text-neutral-400 truncate max-w-[200px]">
