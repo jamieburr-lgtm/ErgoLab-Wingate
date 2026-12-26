@@ -231,13 +231,17 @@ export const LabGuideModal: React.FC<LabGuideModalProps> = ({
                 </li>
                 <li>
                   <strong className="text-neutral-900 dark:text-neutral-100">
-                    One-Time Wahoo Setup (Power Smoothing OFF):
+                    One-Time Trainer Setup (Power Smoothing OFF / Minimum):
                   </strong>{' '}
-                  Before research testing on a Wahoo KICKR Bike, open the{' '}
-                  <strong>Wahoo app</strong> on a phone/tablet &rarr; select the bike &rarr; turn{' '}
-                  <strong>ERG Mode Power Smoothing OFF</strong>. This setting is stored permanently
-                  in bike firmware across power cycles, so it only needs to be disabled once per
-                  bike.
+                  Before research testing, turn power smoothing off once in your trainer&apos;s app
+                  (it stays saved in trainer firmware): on <strong>Wahoo KICKR</strong>, switch{' '}
+                  <strong>ERG Mode Power Smoothing OFF</strong> in the Wahoo app; on{' '}
+                  <strong>Elite (Justo / Justo 2 / Direto / Suito)</strong>, set{' '}
+                  <strong>Configuration &rarr; Power Smoothing = 1</strong> in the Elite
+                  myETraining app. <strong>Tacx NEO</strong>, <strong>Stages SB20</strong>,{' '}
+                  <strong>Saris</strong>, and <strong>Wattbike</strong> stream raw power by
+                  default. WingateLab recognizes your trainer automatically and displays exact
+                  setup steps upon pairing.
                 </li>
                 <li>
                   <strong className="text-neutral-900 dark:text-neutral-100">
@@ -246,8 +250,8 @@ export const LabGuideModal: React.FC<LabGuideModalProps> = ({
                   During active ERG pedaling (warm-up, torque check, or dynamic constant-torque),
                   WingateLab monitors natural pedal-stroke power variance. If reported wattage stays
                   artificially locked within &plusmn;1.5 W of target, a live amber banner alerts you
-                  to disable smoothing in the Wahoo app—and clears automatically once raw wattage
-                  variation returns.
+                  with brand-specific instructions to disable smoothing—and clears automatically
+                  once raw wattage variation returns.
                 </li>
               </ul>
             </section>

@@ -80,6 +80,7 @@ interface HiitTrainingViewProps {
   onGoToConsole: () => void;
   latestCompletedSession: RecordedSession | null;
   onInspectLatestSession: (id: string) => void;
+  startValidationError?: string | null;
 }
 
 export const HiitTrainingView: React.FC<HiitTrainingViewProps> = ({
@@ -118,6 +119,7 @@ export const HiitTrainingView: React.FC<HiitTrainingViewProps> = ({
   onGoToConsole,
   latestCompletedSession,
   onInspectLatestSession,
+  startValidationError,
 }) => {
   const isConsoleRunning = testState === 'running' && activeRunContext === 'console';
   const isTrainingRunning = testState === 'running' && activeRunContext === 'training';
@@ -579,10 +581,18 @@ export const HiitTrainingView: React.FC<HiitTrainingViewProps> = ({
               All-Out Effort Load
             </span>
             <div className="flex items-center gap-2">
-              <span className="font-mono text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400">
-                {subject.weightUnit === 'kg'
-                  ? `${subject.weightKg.toFixed(1)} kg`
-                  : `${kgToLbs(subject.weightKg)} lb`}
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  subject.weightKg >= 25
+                    ? 'text-neutral-500 dark:text-neutral-400'
+                    : 'text-rose-600 dark:text-rose-400 font-semibold'
+                }`}
+              >
+                {subject.weightKg >= 25
+                  ? subject.weightUnit === 'kg'
+                    ? `${subject.weightKg.toFixed(1)} kg`
+                    : `${kgToLbs(subject.weightKg)} lb`
+                  : 'Weight req.'}
               </span>
               <button
                 type="button"
@@ -861,6 +871,22 @@ export const HiitTrainingView: React.FC<HiitTrainingViewProps> = ({
                       Use Simulator
                     </button>
                   </div>
+                </div>
+              )}
+
+              {startValidationError && !isTrainingRunning && (
+                <div
+                  role="alert"
+                  className="p-2.5 rounded-md bg-rose-500/10 border border-rose-500/40 text-xs text-rose-800 dark:text-rose-200 space-y-1.5"
+                >
+                  <div>{startValidationError}</div>
+                  <button
+                    type="button"
+                    onClick={onGoToConsole}
+                    className="text-[11px] font-semibold text-[#9B1B2B] dark:text-[#E64559] hover:underline"
+                  >
+                    Enter Athlete Profile on Console &rarr;
+                  </button>
                 </div>
               )}
 

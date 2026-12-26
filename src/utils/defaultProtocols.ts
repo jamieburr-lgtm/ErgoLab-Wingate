@@ -99,9 +99,9 @@ export const BUILTIN_CUSTOM_TEMPLATES: ProtocolTemplate[] = [
 ];
 
 export const DEFAULT_SUBJECT: SubjectProfile = {
-  name: 'Athlete 01',
-  subjectId: 'SUBJ-001',
-  weightKg: 75.0,
+  name: '',
+  subjectId: '',
+  weightKg: 0,
   weightUnit: 'kg',
   crankLengthMm: 172.5,
   notes: '',
@@ -119,11 +119,28 @@ export const DEFAULT_CALIBRATION: ErgometerCalibration = {
 const KEYS = {
   SESSIONS: 'ergolab_wingate_sessions_v1',
   SUBJECT: 'ergolab_wingate_subject_v1',
+  ID_ONLY_MODE: 'ergolab_wingate_id_only_mode',
   CUSTOM_FACTORS: 'ergolab_wingate_custom_factors_v1',
   CUSTOM_TEMPLATES: 'ergolab_wingate_custom_templates_v1',
   CALIBRATION: 'ergolab_wingate_calibration_v1',
   THEME: 'ergolab_wingate_theme_v1',
 };
+
+export function loadIdOnlyMode(): boolean {
+  try {
+    return localStorage.getItem(KEYS.ID_ONLY_MODE) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function saveIdOnlyMode(enabled: boolean): void {
+  try {
+    localStorage.setItem(KEYS.ID_ONLY_MODE, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export function loadStoredSessions(): RecordedSession[] {
   try {

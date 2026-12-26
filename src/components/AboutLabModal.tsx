@@ -41,6 +41,7 @@ interface AboutLabModalProps {
   onToggleAutoUpdate: (enabled: boolean) => void;
   pwaUpdateReady?: boolean;
   isTestRunning?: boolean;
+  onResetTrainerTips?: () => void;
 }
 
 export const AboutLabModal: React.FC<AboutLabModalProps> = ({
@@ -53,11 +54,13 @@ export const AboutLabModal: React.FC<AboutLabModalProps> = ({
   onToggleAutoUpdate,
   pwaUpdateReady = false,
   isTestRunning = false,
+  onResetTrainerTips,
 }) => {
   const [tab, setTab] = useState<AboutLabModalTab>(initialTab);
   const [copiedKey, setCopiedKey] = useState<'apa' | 'bibtex' | null>(null);
   const [analyticsOptOut, setAnalyticsOptOutState] = useState<boolean>(() => isAnalyticsOptedOut());
   const [logoError, setLogoError] = useState<string | null>(null);
+  const [trainerTipsResetDone, setTrainerTipsResetDone] = useState(false);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -412,6 +415,30 @@ export const AboutLabModal: React.FC<AboutLabModalProps> = ({
                   </span>
                 </div>
               </div>
+
+              {/* Reset Dismissed Trainer Setup Tips */}
+              {onResetTrainerTips && (
+                <div className="rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-900/40 px-3 py-2.5 flex items-center justify-between gap-3">
+                  <div className="text-[11px] text-neutral-600 dark:text-neutral-400 leading-snug">
+                    <span className="font-semibold text-neutral-800 dark:text-neutral-200">
+                      Trainer Setup Tips:
+                    </span>{' '}
+                    Re-show brand-specific smoothing checklists (Elite, Wahoo, etc.) if you swap
+                    trainers on this workstation.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onResetTrainerTips();
+                      setTrainerTipsResetDone(true);
+                      window.setTimeout(() => setTrainerTipsResetDone(false), 2500);
+                    }}
+                    className="px-2.5 py-1 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[11px] font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {trainerTipsResetDone ? 'Tips Reset ✓' : 'Reset Tips'}
+                  </button>
+                </div>
+              )}
 
               {/* Subtle Support Link */}
               <div className="pt-3.5 border-t border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-3">

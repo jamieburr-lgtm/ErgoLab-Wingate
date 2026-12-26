@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type {
   ConnectionState,
+  DeviceHardwareInfo,
   ErgometerCalibration,
   ErgometerDriverType,
   ErgometerLiveReading,
@@ -24,6 +25,7 @@ import type {
 } from '../types/ergometer';
 import { ErgometerManager } from '../services/ergometerManager';
 import type { SmoothingAssessment } from '../utils/smoothingDetector';
+import { getTrainerSmoothingGuidance } from '../utils/trainerGuidance';
 
 interface HardwareModalProps {
   open: boolean;
@@ -50,6 +52,7 @@ interface HardwareModalProps {
   onOpenTorqueVerification: () => void;
   liveReading: ErgometerLiveReading;
   smoothingStatus: SmoothingAssessment;
+  deviceInfo?: DeviceHardwareInfo | null;
   onQuickDiagnosticLoad: (mode: 'unloaded-sim' | 'watts' | 'torque' | 'resistance', value: number) => void;
 }
 
@@ -78,6 +81,7 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
   onOpenTorqueVerification,
   liveReading,
   smoothingStatus,
+  deviceInfo = null,
   onQuickDiagnosticLoad,
 }) => {
   const [activeTab, setActiveTab] = useState<'devices' | 'calibration' | 'protocol-log'>('devices');
@@ -87,6 +91,12 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
 
   const bleAvailable = ErgometerManager.isWebBluetoothSupported();
   const serialAvailable = ErgometerManager.isWebSerialSupported();
+  const trainerGuidance = getTrainerSmoothingGuidance({
+    connected: bikeState === 'connected',
+    bikeName,
+    activeDriver,
+    deviceInfo,
+  });
 
   return (
     <div
@@ -177,6 +187,33 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
                 )}
               </div>
 
+              {/* Trainer-Specific Smoothing & Setup Instructions (appears automatically when a real BLE trainer connects) */}
+              {bikeState === 'connected' && activeDriver === 'wahoo-ble' && trainerGuidance.steps.length > 0 && (
+                <div
+                  className={`p-3.5 rounded-md border text-xs space-y-1.5 ${
+                    trainerGuidance.tone === 'action'
+                      ? 'bg-amber-500/8 border-amber-500/35 text-amber-950 dark:text-amber-100'
+                      : trainerGuidance.tone === 'ready'
+                        ? 'bg-emerald-500/8 border-emerald-500/30 text-emerald-950 dark:text-emerald-100'
+                        : 'bg-sky-500/8 border-sky-500/30 text-sky-950 dark:text-sky-100'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold">{trainerGuidance.headline}</span>
+                    {deviceInfo?.firmwareRevision && (
+                      <span className="text-[10.5px] font-mono opacity-75">
+                        FW {deviceInfo.firmwareRevision}
+                      </span>
+                    )}
+                  </div>
+                  <ol className="list-decimal list-inside space-y-1 text-[11.5px] opacity-90 leading-relaxed">
+                    {trainerGuidance.steps.map((step) => (
+                      <li key={step}>{step}</li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+
               {/* Ergometer Drivers Grid */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {/* Bluetooth Smart Bike / FTMS Trainer (Primary) */}
@@ -195,16 +232,16 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
                     </p>
                     <p className="text-[11px] text-neutral-600 dark:text-neutral-300 mt-2 leading-relaxed">
                       <span className="font-semibold">Lab-Tested:</span> Wahoo KICKR Bike.{' '}
-                      <span className="font-semibold">FTMS Compatible (Beta):</span> Zwift Ride /
-                      KICKR Core, Tacx NEO, Elite (Direto/Justo/Suito), Wattbike, Stages, Saris —
-                      run <strong>20s Verify Torque</strong> before research use.
+                      <span className="font-semibold">FTMS Compatible (Beta):</span> Elite
+                      (Justo/Direto/Suito), Tacx NEO, Zwift Ride / KICKR Core, Wattbike, Stages,
+                      Saris — run <strong>20s Verify Torque</strong> before research use.
                     </p>
                     <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1.5 leading-relaxed">
                       <span className="font-semibold text-neutral-700 dark:text-neutral-300">
-                        Wahoo one-time setup:
+                        One-time smoothing setup:
                       </span>{' '}
-                      Turn <span className="font-mono">ERG Mode Power Smoothing</span> OFF in the
-                      Wahoo app.
+                      Turn Power Smoothing OFF (or set to 1 on Elite) in your trainer’s app — exact
+                      steps appear above once connected.
                     </p>
                     <div className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400 mt-1.5">
                       {activeDriver === 'wahoo-ble' && bikeState === 'connected' ? (

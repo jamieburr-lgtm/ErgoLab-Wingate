@@ -6,6 +6,7 @@ import {
   Download,
   Play,
   RotateCcw,
+  SlidersHorizontal,
   Square,
   Unplug,
 } from 'lucide-react';
@@ -29,6 +30,19 @@ import {
 } from '../utils/powerCrossCheck';
 import { labAudio } from '../utils/audioCues';
 import { recordPowerPedalQcStamp } from '../utils/labBranding';
+import { createPrecisionInterval } from '../utils/workerTimer';
+
+export interface ReferencePedalTelemetry {
+  state: ConnectionState;
+  deviceName: string;
+  isSimulated: boolean;
+  powerW: number;
+  cadenceRpm: number | null;
+  torqueNm: number | null;
+  pedalBalancePct: number | null;
+  packetCount: number;
+  isStale: boolean;
+}
 
 interface PowerPedalCrossCheckPanelProps {
   bikeState: ConnectionState;
@@ -38,8 +52,16 @@ interface PowerPedalCrossCheckPanelProps {
   onSetErgWatts: (watts: number) => void;
   onStopLoad: () => void;
   onConnectSimulator: () => void;
+  onOpenHardwareModal?: () => void;
   onRunningChange: (running: boolean) => void;
   onQcStampUpdated?: (stamp: LabQcStamp) => void;
+  onReferenceTelemetryChange?: (telemetry: ReferencePedalTelemetry) => void;
+}
+
+function computeCrankTorqueNm(powerW: number, cadenceRpm: number | null): number | null {
+  if (powerW <= 0 || cadenceRpm === null || cadenceRpm < 15) return null;
+  const omega = (2 * Math.PI * cadenceRpm) / 60;
+  return Number((powerW / omega).toFixed(2));
 }
 
 export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps> = ({
@@ -50,17 +72,27 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
   onSetErgWatts,
   onStopLoad,
   onConnectSimulator,
+  onOpenHardwareModal,
   onRunningChange,
   onQcStampUpdated,
+  onReferenceTelemetryChange,
 }) => {
   const [protocolId, setProtocolId] = useState<CrossCheckProtocolId>('three-step');
   const [refState, setRefState] = useState<ConnectionState>('disconnected');
   const [refName, setRefName] = useState('');
   const [refSimulated, setRefSimulated] = useState(false);
   const [refError, setRefError] = useState<string | null>(null);
+  const [hasControlPoint, setHasControlPoint] = useState(false);
+  const [zeroOffsetBusy, setZeroOffsetBusy] = useState(false);
+  const [zeroOffsetNotice, setZeroOffsetNotice] = useState<{ ok: boolean; text: string } | null>(
+    null
+  );
   const [refReading, setRefReading] = useState<ReferencePowerReading>({
     powerW: 0,
     cadenceRpm: null,
+    pedalBalancePct: null,
+    packetCount: 0,
+    isStale: false,
     timestampMs: 0,
   });
 
@@ -75,6 +107,23 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
   liveTrainerRef.current = liveReading;
   const liveRefPowerRef = useRef(refReading);
   liveRefPowerRef.current = refReading;
+
+  // Store mutable callbacks/labels in refs so high-frequency liveReading re-renders
+  // NEVER reset the 5 Hz sampling interval during an active routine.
+  const onSetErgWattsRef = useRef(onSetErgWatts);
+  onSetErgWattsRef.current = onSetErgWatts;
+  const onStopLoadRef = useRef(onStopLoad);
+  onStopLoadRef.current = onStopLoad;
+  const onQcStampUpdatedRef = useRef(onQcStampUpdated);
+  onQcStampUpdatedRef.current = onQcStampUpdated;
+  const onRunningChangeRef = useRef(onRunningChange);
+  onRunningChangeRef.current = onRunningChange;
+  const onReferenceTelemetryChangeRef = useRef(onReferenceTelemetryChange);
+  onReferenceTelemetryChangeRef.current = onReferenceTelemetryChange;
+  const bikeNameRef = useRef(bikeName);
+  bikeNameRef.current = bikeName;
+  const refNameRef = useRef(refName);
+  refNameRef.current = refName;
 
   const startMsRef = useRef<number>(0);
   const samplesRef = useRef<PairedPowerSample[]>([]);
@@ -91,11 +140,16 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
         liveRefPowerRef.current = reading;
         setRefReading(reading);
       },
-      onStatusChange: (state, deviceName, isSim, errMsg) => {
+      onStatusChange: (state, deviceName, isSim, errMsg, meta) => {
         setRefState(state);
         setRefName(deviceName);
         setRefSimulated(isSim);
         setRefError(errMsg || null);
+        setHasControlPoint(Boolean(meta?.hasControlPoint));
+        if (state !== 'connected') {
+          setZeroOffsetNotice(null);
+          setZeroOffsetBusy(false);
+        }
       },
     });
     refManagerRef.current = mgr;
@@ -106,8 +160,42 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
   }, []);
 
   useEffect(() => {
-    onRunningChange(status === 'running');
-  }, [status, onRunningChange]);
+    onRunningChangeRef.current(status === 'running');
+  }, [status]);
+
+  const effectiveRefCadence =
+    refReading.cadenceRpm !== null && refReading.cadenceRpm > 0
+      ? refReading.cadenceRpm
+      : liveReading.cadenceRpm > 0
+        ? liveReading.cadenceRpm
+        : refReading.cadenceRpm;
+
+  const refTorqueNm = computeCrankTorqueNm(refReading.powerW, effectiveRefCadence);
+
+  // Share live reference pedal telemetry with parent TorqueVerificationModal
+  useEffect(() => {
+    onReferenceTelemetryChangeRef.current?.({
+      state: refState,
+      deviceName: refName,
+      isSimulated: refSimulated,
+      powerW: refReading.powerW,
+      cadenceRpm: refReading.cadenceRpm,
+      torqueNm: refTorqueNm,
+      pedalBalancePct: refReading.pedalBalancePct,
+      packetCount: refReading.packetCount,
+      isStale: refReading.isStale,
+    });
+  }, [
+    refState,
+    refName,
+    refSimulated,
+    refReading.powerW,
+    refReading.cadenceRpm,
+    refReading.pedalBalancePct,
+    refReading.packetCount,
+    refReading.isStale,
+    refTorqueNm,
+  ]);
 
   // Step timeline boundaries
   const stepBounds = useMemo(() => {
@@ -120,11 +208,14 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
     });
   }, [protocol]);
 
-  // Main 5 Hz paired sampling & ERG step controller
+  // Main 5 Hz paired sampling & ERG step controller (Worker-backed, immune to parent re-renders)
   useEffect(() => {
     if (status !== 'running') return;
 
-    const timer = window.setInterval(() => {
+    let stopped = false;
+    const stopTimer = createPrecisionInterval(() => {
+      if (stopped) return;
+
       const elapsed = (performance.now() - startMsRef.current) / 1000;
       const trainer = liveTrainerRef.current;
       const ref = liveRefPowerRef.current;
@@ -145,7 +236,7 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
         lastStepAppliedRef.current = stepIdx;
         setActiveStepIdx(stepIdx);
         if (step.targetWatts !== null) {
-          onSetErgWatts(step.targetWatts);
+          onSetErgWattsRef.current(step.targetWatts);
         }
         if (stepIdx > 0) {
           labAudio.playStageTransition();
@@ -166,22 +257,23 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
         targetWatts: step.targetWatts,
         trainerPowerW: trainer.powerW,
         refPowerW: ref.powerW,
-        cadenceRpm: trainer.cadenceRpm,
+        cadenceRpm: trainer.cadenceRpm > 0 ? trainer.cadenceRpm : (ref.cadenceRpm ?? 0),
       });
       setSamples([...samplesRef.current]);
 
       if (elapsed >= protocol.totalDurationSec) {
-        window.clearInterval(timer);
+        stopped = true;
+        stopTimer();
         setElapsedSec(protocol.totalDurationSec);
         if (protocol.steps.some((s) => s.targetWatts !== null)) {
-          onStopLoad();
+          onStopLoadRef.current();
         }
         labAudio.playConfirmationChime();
         const computed = computeCrossCheckSummary(
           samplesRef.current,
           protocol,
-          bikeName || 'Primary Ergometer',
-          refName || 'Reference Power Meter'
+          bikeNameRef.current || 'Primary Ergometer',
+          refNameRef.current || 'Reference Power Meter'
         );
         if (computed.verdict !== 'insufficient') {
           const savedStamp = recordPowerPedalQcStamp({
@@ -194,7 +286,7 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
             rmseW: computed.rmseW,
             verdict: computed.verdict,
           });
-          onQcStampUpdated?.(savedStamp);
+          onQcStampUpdatedRef.current?.(savedStamp);
         }
         setSummary(computed);
         setStatus('complete');
@@ -204,8 +296,11 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
       setElapsedSec(elapsed);
     }, 200);
 
-    return () => window.clearInterval(timer);
-  }, [status, protocol, stepBounds, bikeName, refName, onSetErgWatts, onStopLoad, onQcStampUpdated]);
+    return () => {
+      stopped = true;
+      stopTimer();
+    };
+  }, [status, protocol, stepBounds]);
 
   const handleStart = () => {
     labAudio.unlock();
@@ -219,7 +314,7 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
     startMsRef.current = performance.now();
     const firstTarget = protocol.steps[0]?.targetWatts;
     if (firstTarget !== null && firstTarget !== undefined) {
-      onSetErgWatts(firstTarget);
+      onSetErgWattsRef.current(firstTarget);
       lastStepAppliedRef.current = 0;
     }
     setStatus('running');
@@ -230,7 +325,19 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
     setStatus('idle');
     setElapsedSec(0);
     if (protocol.steps.some((s) => s.targetWatts !== null)) {
-      onStopLoad();
+      onStopLoadRef.current();
+    }
+  };
+
+  const handleZeroOffset = async () => {
+    if (!refManagerRef.current || zeroOffsetBusy) return;
+    setZeroOffsetBusy(true);
+    setZeroOffsetNotice(null);
+    const res = await refManagerRef.current.triggerZeroOffset();
+    setZeroOffsetBusy(false);
+    setZeroOffsetNotice({ ok: res.ok, text: res.message });
+    if (res.ok) {
+      labAudio.playConfirmationChime();
     }
   };
 
@@ -241,6 +348,7 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
 
   const liveDiffW = liveReading.powerW - refReading.powerW;
   const liveDiffPct = refReading.powerW >= 25 ? (liveDiffW / refReading.powerW) * 100 : null;
+  const pedalsWaitingForPackets = refState === 'connected' && !refSimulated && refReading.packetCount === 0;
 
   // Compact dual-trace SVG geometry
   const chartW = 580;
@@ -273,9 +381,9 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
   return (
     <div className="space-y-4">
       <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
-        Optional lab quality control: pair a secondary Bluetooth power meter (Favero Assioma, Garmin
-        Rally, Wahoo POWRLINK, SRM, Quarq) alongside your ergometer to quantify trainer bias, RMSE,
-        and 95% Limits of Agreement before research testing.
+        Pair a secondary Bluetooth power meter (Garmin Rally/Vector, Favero Assioma, Wahoo POWRLINK,
+        SRM, Quarq) alongside your ergometer to verify trainer power &amp; crank torque, quantify
+        bias, RMSE, and 95% Limits of Agreement before testing.
       </p>
 
       {/* Dual-Sensor Pairing Grid */}
@@ -291,44 +399,94 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
             </div>
           </div>
           {bikeState !== 'connected' && (
-            <button
-              type="button"
-              onClick={onConnectSimulator}
-              className="w-full py-1.5 px-3 text-xs font-semibold rounded-md bg-[#9B1B2B] hover:bg-[#B41F32] text-white transition-colors"
-            >
-              Launch Bench Simulator
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onOpenHardwareModal && (
+                <button
+                  type="button"
+                  onClick={onOpenHardwareModal}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 text-xs font-semibold rounded-md bg-[#9B1B2B] hover:bg-[#B41F32] text-white transition-colors whitespace-nowrap"
+                >
+                  <Bluetooth className="w-3.5 h-3.5" />
+                  Pair Ergometer
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onConnectSimulator}
+                className={`${
+                  onOpenHardwareModal
+                    ? 'py-1.5 px-2.5 text-[11px] font-medium rounded-md border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200/60 dark:hover:bg-neutral-800 whitespace-nowrap'
+                    : 'w-full py-1.5 px-3 text-xs font-semibold rounded-md bg-[#9B1B2B] hover:bg-[#B41F32] text-white transition-colors'
+                }`}
+              >
+                {onOpenHardwareModal ? 'Simulator' : 'Launch Bench Simulator'}
+              </button>
+            </div>
           )}
         </div>
 
         {/* Secondary Reference Power Pedals */}
         <div className="p-3.5 rounded-md bg-neutral-50 dark:bg-[#0B0B0E] border border-neutral-200 dark:border-neutral-800 flex flex-col justify-between gap-2.5">
           <div>
-            <div className="text-[11px] text-neutral-500 dark:text-neutral-400">
-              2. Reference Power Meter / Pedals (BLE 0x1818)
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                2. Reference Power Pedals (BLE 0x1818)
+              </span>
+              {refState === 'connected' && refReading.packetCount > 0 && (
+                <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400">
+                  {refReading.isStale ? 'Idle' : 'Live stream'}
+                </span>
+              )}
             </div>
             <div className="text-xs font-mono font-semibold text-neutral-900 dark:text-white mt-0.5 truncate">
               {refState === 'connected'
                 ? `● ${refName}`
                 : refState === 'connecting'
-                  ? 'Scanning BLE Power Meters…'
+                  ? refName || 'Connecting Power Meter…'
                   : '○ Not Paired'}
             </div>
             {refError && (
-              <div className="text-[11px] text-rose-600 dark:text-rose-400 mt-1">{refError}</div>
+              <div className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 leading-snug">
+                {refError}
+              </div>
+            )}
+            {zeroOffsetNotice && (
+              <div
+                className={`text-[11px] mt-1 leading-snug ${
+                  zeroOffsetNotice.ok
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-amber-600 dark:text-[#F5A623]'
+                }`}
+              >
+                {zeroOffsetNotice.text}
+              </div>
             )}
           </div>
 
           {refState === 'connected' ? (
-            <button
-              type="button"
-              disabled={status === 'running'}
-              onClick={() => refManagerRef.current?.disconnect()}
-              className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-3 text-xs font-medium rounded-md border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200/60 dark:hover:bg-neutral-800 disabled:opacity-45"
-            >
-              <Unplug className="w-3.5 h-3.5" />
-              Disconnect Reference{refSimulated ? ' (Sim)' : ''}
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {hasControlPoint && !refSimulated && (
+                <button
+                  type="button"
+                  disabled={status === 'running' || zeroOffsetBusy}
+                  onClick={handleZeroOffset}
+                  title="Send BLE Zero-Offset calibration (unclip feet before running)"
+                  className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 text-xs font-medium rounded-md border border-sky-500/40 text-sky-700 dark:text-sky-300 hover:bg-sky-500/10 disabled:opacity-45 whitespace-nowrap"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  {zeroOffsetBusy ? 'Calibrating…' : 'Zero Offset'}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={status === 'running'}
+                onClick={() => refManagerRef.current?.disconnect()}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-3 text-xs font-medium rounded-md border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200/60 dark:hover:bg-neutral-800 disabled:opacity-45 whitespace-nowrap"
+              >
+                <Unplug className="w-3.5 h-3.5" />
+                Disconnect{refSimulated ? ' (Sim)' : ''}
+              </button>
+            </div>
           ) : (
             <div className="flex flex-wrap items-center gap-1.5">
               <button
@@ -366,6 +524,17 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
           )}
         </div>
       </div>
+
+      {/* Concise Garmin/BLE wake-up guidance only when connected but 0 packets have arrived yet */}
+      {pedalsWaitingForPackets && (
+        <div className="px-3.5 py-2.5 rounded-md bg-amber-500/10 border border-amber-500/30 text-[11.5px] text-amber-800 dark:text-amber-200 leading-relaxed">
+          <strong className="font-semibold">Waiting for pedal data:</strong> Spin the cranks a few
+          turns to wake the pedals. For <strong>Garmin Rally</strong> pedals, ensure{' '}
+          <span className="font-mono">Garmin Connect → Pedal Settings → Open Connections</span> is
+          enabled (not Secure Connection) and that the pedals are not bonded to a bike computer or
+          phone.
+        </div>
+      )}
 
       {/* Protocol Selector */}
       <div className="space-y-2">
@@ -444,7 +613,7 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
               <span className="text-xs font-normal text-neutral-400 ml-1">W</span>
             </div>
             <div className="text-[10.5px] text-neutral-500 mt-0.5">
-              {liveReading.cadenceRpm.toFixed(0)} RPM
+              {liveReading.cadenceRpm.toFixed(0)} RPM · {liveReading.torqueNm.toFixed(1)} N·m
             </div>
           </div>
 
@@ -456,12 +625,18 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
                 <span className="text-xs font-normal text-neutral-400 ml-1">W</span>
               )}
             </div>
-            <div className="text-[10.5px] text-neutral-500 mt-0.5">
-              {refReading.cadenceRpm !== null
-                ? `${refReading.cadenceRpm} RPM`
-                : refState === 'connected'
-                  ? 'BLE 0x1818'
-                  : 'Not paired'}
+            <div className="text-[10.5px] text-neutral-500 mt-0.5 truncate">
+              {refState !== 'connected'
+                ? 'Not paired'
+                : refReading.packetCount === 0
+                  ? 'Spin cranks to wake'
+                  : `${
+                      refReading.cadenceRpm !== null
+                        ? `${refReading.cadenceRpm} RPM`
+                        : effectiveRefCadence !== null && effectiveRefCadence > 0
+                          ? `${Math.round(effectiveRefCadence)} RPM`
+                          : 'BLE 0x1818'
+                    }${refTorqueNm !== null ? ` · ${refTorqueNm.toFixed(1)} N·m` : ''}`}
             </div>
           </div>
 
@@ -717,7 +892,11 @@ export const PowerPedalCrossCheckPanel: React.FC<PowerPedalCrossCheckPanelProps>
       {/* Action Bar */}
       <div className="flex items-center justify-between pt-2 border-t border-neutral-200 dark:border-neutral-800">
         <span className="text-[11px] font-mono text-neutral-500">
-          {refSimulated ? 'Simulated reference pedals active' : 'Zero-offset your pedals before checking'}
+          {refSimulated
+            ? 'Simulated reference pedals active'
+            : hasControlPoint
+              ? 'Zero-offset available above before checking'
+              : 'Zero-offset your pedals before checking'}
         </span>
         {status === 'running' ? (
           <button

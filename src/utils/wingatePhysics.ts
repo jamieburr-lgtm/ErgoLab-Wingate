@@ -601,7 +601,7 @@ export function exportSessionToCSV(session: RecordedSession): void {
           `Device Hardware Revision,${escapeCsv(session.deviceInfo.hardwareRevision || '-')}`,
         ]
       : []),
-    `Subject Name,${escapeCsv(subject.name || 'Unnamed')}`,
+    `Subject Name,${escapeCsv(subject.name || (subject.subjectId ? '' : 'Unnamed'))}`,
     `Subject ID,${escapeCsv(subject.subjectId || '-')}`,
     `Sex,${escapeCsv(subject.sex || '-')}`,
     `Age (years),${subject.ageYears ?? '-'}`,
@@ -804,7 +804,7 @@ export function exportAllSessionsMasterCSV(sessions: RecordedSession[]): void {
     return [
       escapeCsv(s.id),
       escapeCsv(s.createdAtIso),
-      escapeCsv(sub.name || 'Unnamed'),
+      escapeCsv(sub.name || (sub.subjectId ? '' : 'Unnamed')),
       escapeCsv(sub.subjectId || ''),
       escapeCsv(sub.sex || ''),
       sub.ageYears ?? '',

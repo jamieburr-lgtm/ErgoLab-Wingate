@@ -12,9 +12,9 @@ function computeTorqueNm(powerW: number, cadenceRpm: number): number {
  * so first-time visitors, reviewers, and teaching labs can immediately explore Analysis,
  * Torque Fidelity QC, normative benchmarks, and printable Athlete PDFs before pairing a bike.
  */
-export function createSampleWingateSession(): RecordedSession {
+export function createSampleWingateSession(idOnlyMode = false): RecordedSession {
   const subject: SubjectProfile = {
-    name: 'Sample Athlete (Demo)',
+    name: idOnlyMode ? '' : 'Sample Athlete (Demo)',
     subjectId: 'DEMO-01',
     weightKg: 75.0,
     weightUnit: 'kg',

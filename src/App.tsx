@@ -20,6 +20,7 @@ import {
   Moon,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   SkipForward,
   Sliders,
@@ -62,12 +63,14 @@ import {
 import {
   BUILTIN_CUSTOM_TEMPLATES,
   STANDARD_WINGATE_STAGES,
+  loadIdOnlyMode,
   loadStoredCalibration,
   loadStoredCustomFactors,
   loadStoredCustomTemplates,
   loadStoredSessions,
   loadStoredSubject,
   loadStoredTheme,
+  saveIdOnlyMode,
   saveStoredCalibration,
   saveStoredCustomFactors,
   saveStoredCustomTemplates,
@@ -83,6 +86,13 @@ import {
   setAutoUpdateEnabled,
   subscribePwaUpdate,
 } from './utils/pwaUpdate';
+import {
+  acknowledgeTrainerSetup,
+  buildTrainerAckKey,
+  clearAcknowledgedTrainerSetups,
+  getTrainerSmoothingGuidance,
+  isTrainerSetupAcknowledged,
+} from './utils/trainerGuidance';
 import { useWakeLock } from './hooks/useWakeLock';
 import { TelemetryChart } from './components/TelemetryChart';
 import { HardwareModal } from './components/HardwareModal';
@@ -191,8 +201,21 @@ export default function App() {
     trackEvent('app_launch', { standalone_pwa: standalonePwa });
   }, []);
 
-  // Subject & Resistance Factor state
-  const [subject, setSubject] = useState<SubjectProfile>(() => loadStoredSubject());
+  // Subject, ID-Only Research Ethics Mode & Resistance Factor state
+  const [idOnlyMode, setIdOnlyMode] = useState<boolean>(() => loadIdOnlyMode());
+  const [profileCollapsed, setProfileCollapsed] = useState<boolean>(false);
+  const [startValidationError, setStartValidationError] = useState<string | null>(null);
+  const [subject, setSubject] = useState<SubjectProfile>(() => {
+    const stored = loadStoredSubject();
+    return loadIdOnlyMode() ? { ...stored, name: '' } : stored;
+  });
+  const [weightInputText, setWeightInputText] = useState<string>(() => {
+    const stored = loadStoredSubject();
+    if (!stored.weightKg || stored.weightKg < 25) return '';
+    return stored.weightUnit === 'lbs'
+      ? String(kgToLbs(stored.weightKg))
+      : String(Number(stored.weightKg.toFixed(1)));
+  });
   const [resistanceFactorPct, setResistanceFactorPct] = useState<number>(7.5);
   const [customFactors, setCustomFactors] = useState<number[]>(() => loadStoredCustomFactors());
   const [newFactorInput, setNewFactorInput] = useState<string>('');
@@ -214,10 +237,13 @@ export default function App() {
   const [calibration, setCalibration] = useState<ErgometerCalibration>(() => loadStoredCalibration());
   const [bikeState, setBikeState] = useState<ConnectionState>('disconnected');
   const [bikeName, setBikeName] = useState<string>('');
+  const [reconnectableBikeName, setReconnectableBikeName] = useState<string | null>(null);
   const [activeDriver, setActiveDriver] = useState<ErgometerDriverType | null>(null);
   const [bikeError, setBikeError] = useState<string | null>(null);
   const [ftmsCapabilities, setFtmsCapabilities] = useState<FtmsCapabilities | null>(null);
   const [deviceInfo, setDeviceInfo] = useState<DeviceHardwareInfo | null>(null);
+  const [trainerSetupAckTick, setTrainerSetupAckTick] = useState(0);
+  const [bodyMassNeedsConfirm, setBodyMassNeedsConfirm] = useState(false);
   const [tabFocusWarning, setTabFocusWarning] = useState<string | null>(null);
   const [hrState, setHrState] = useState<ConnectionState>('disconnected');
   const [hrName, setHrName] = useState<string>('');
@@ -363,6 +389,31 @@ export default function App() {
   const autoExportCsvRef = useRef(autoExportCsv);
   autoExportCsvRef.current = autoExportCsv;
 
+  const idOnlyModeRef = useRef(idOnlyMode);
+  idOnlyModeRef.current = idOnlyMode;
+
+  const hasValidBodyWeight =
+    Number.isFinite(subject.weightKg) && subject.weightKg >= 25 && subject.weightKg <= 220;
+
+  const missingRequiredFields = useMemo(() => {
+    const missing: string[] = [];
+    if (idOnlyMode) {
+      if (subject.subjectId.trim().length === 0) missing.push('Subject ID');
+    } else if (subject.name.trim().length === 0 && subject.subjectId.trim().length === 0) {
+      missing.push('Athlete Name or Subject ID');
+    }
+    if (!hasValidBodyWeight) {
+      missing.push('Body Weight');
+    }
+    return missing;
+  }, [idOnlyMode, subject.name, subject.subjectId, hasValidBodyWeight]);
+
+  useEffect(() => {
+    if (missingRequiredFields.length === 0 && startValidationError) {
+      setStartValidationError(null);
+    }
+  }, [missingRequiredFields.length, startValidationError]);
+
   // Apply theme class to <html>
   useEffect(() => {
     const root = document.documentElement;
@@ -427,8 +478,12 @@ export default function App() {
   }, [labBranding]);
 
   useEffect(() => {
-    saveStoredSubject(subject);
-  }, [subject]);
+    saveIdOnlyMode(idOnlyMode);
+  }, [idOnlyMode]);
+
+  useEffect(() => {
+    saveStoredSubject(idOnlyMode ? { ...subject, name: '' } : subject);
+  }, [subject, idOnlyMode]);
 
   useEffect(() => {
     saveStoredCustomFactors(customFactors);
@@ -480,6 +535,9 @@ export default function App() {
         setBikeName(deviceName);
         setActiveDriver(driver);
         setBikeError(errorMsg || null);
+        setReconnectableBikeName(
+          state === 'disconnected' ? manager.getReconnectableBikeName() : null
+        );
         const resetStatus = smoothingDetectorRef.current.reset(
           state === 'connected' ? driver : null
         );
@@ -660,7 +718,10 @@ export default function App() {
       ...s,
       durationSec: updatedDurations[idx] !== undefined ? updatedDurations[idx] : s.durationSec,
     }));
-    const subjCopy = { ...subjectRef.current };
+    const subjCopy = {
+      ...subjectRef.current,
+      ...(idOnlyModeRef.current ? { name: '' } : {}),
+    };
     const factor = resistanceFactorRef.current;
     const load = calculateWingateLoad(subjCopy.weightKg, factor);
     const analysis = analyzeWingateSession(finalSamples, stagesCopy, subjCopy);
@@ -1015,25 +1076,43 @@ export default function App() {
     [hiitStages, consoleStages, dispatchStageLoad]
   );
 
+  const validateRequiredBeforeStart = useCallback((): boolean => {
+    if (missingRequiredFields.length > 0) {
+      setProfileCollapsed(false);
+      setStartValidationError(
+        `Enter required fields before starting: ${missingRequiredFields.join(', ')}.`
+      );
+      return false;
+    }
+    setStartValidationError(null);
+    return true;
+  }, [missingRequiredFields]);
+
   const handleStartTestClick = useCallback(() => {
+    if (!validateRequiredBeforeStart()) return;
     labAudio.unlock();
     if (bikeState !== 'connected') {
       setNeedsHardwarePrompt(true);
       return;
     }
     beginTestExecution('console');
-  }, [bikeState, beginTestExecution]);
+  }, [validateRequiredBeforeStart, bikeState, beginTestExecution]);
 
   const handleStartTrainingClick = useCallback(() => {
+    if (!validateRequiredBeforeStart()) return;
     labAudio.unlock();
     if (bikeState !== 'connected') {
       setNeedsHardwarePrompt(true);
       return;
     }
     beginTestExecution('training');
-  }, [bikeState, beginTestExecution]);
+  }, [validateRequiredBeforeStart, bikeState, beginTestExecution]);
 
   const handleLaunchSimAndStart = async (contextOverride: 'console' | 'training' = 'console') => {
+    if (!validateRequiredBeforeStart()) return;
+    if (idOnlyModeRef.current) {
+      setSubject((p) => (p.name ? { ...p, name: '' } : p));
+    }
     labAudio.unlock();
     await managerRef.current?.connectSimulator();
     setNeedsHardwarePrompt(false);
@@ -1175,13 +1254,47 @@ export default function App() {
   };
 
   const handleWeightInputChange = (raw: string) => {
-    const num = parseFloat(raw);
-    if (Number.isNaN(num)) return;
+    setWeightInputText(raw);
+    setBodyMassNeedsConfirm(false);
+    const trimmed = raw.trim();
+    if (trimmed === '') {
+      setSubject((prev) => ({ ...prev, weightKg: 0 }));
+      return;
+    }
+    const num = parseFloat(trimmed);
+    if (Number.isNaN(num) || num <= 0) {
+      setSubject((prev) => ({ ...prev, weightKg: 0 }));
+      return;
+    }
     const weightKg = subject.weightUnit === 'kg' ? num : lbsToKg(num);
+    if (weightKg < 25 || weightKg > 220) {
+      setSubject((prev) => ({ ...prev, weightKg: 0 }));
+      return;
+    }
     setSubject((prev) => ({
       ...prev,
-      weightKg: Math.max(25, Math.min(220, weightKg)),
+      weightKg: Number(weightKg.toFixed(2)),
     }));
+  };
+
+  const handleSwitchWeightUnit = (nextUnit: 'kg' | 'lbs') => {
+    setSubject((p) => {
+      if (p.weightUnit === nextUnit) return p;
+      if (p.weightKg >= 25) {
+        setWeightInputText(
+          nextUnit === 'lbs' ? String(kgToLbs(p.weightKg)) : String(Number(p.weightKg.toFixed(1)))
+        );
+      }
+      return { ...p, weightUnit: nextUnit };
+    });
+  };
+
+  const handleToggleIdOnlyMode = (enabled: boolean) => {
+    if (testState === 'running') return;
+    setIdOnlyMode(enabled);
+    if (enabled) {
+      setSubject((p) => ({ ...p, name: '' }));
+    }
   };
 
   const activeStage = activeStages[currentStageIdx] || activeStages[0];
@@ -1394,16 +1507,18 @@ export default function App() {
   const handleLoadReturningParticipant = useCallback(
     (participantKey: string) => {
       if (!participantKey) return;
+      const stripName = idOnlyModeRef.current;
       if (participantKey.startsWith('roster:')) {
         const rosterMatch = rosterParticipants.find((p) => p.key === participantKey);
         if (!rosterMatch) return;
         const r = rosterMatch.subject;
+        const nextUnit = r.weightUnit || subjectRef.current.weightUnit;
         setSubject((curr) => ({
           ...curr,
-          name: r.name,
+          name: stripName ? '' : r.name,
           subjectId: r.subjectId,
           weightKg: r.weightKg,
-          weightUnit: r.weightUnit || curr.weightUnit,
+          weightUnit: nextUnit,
           crankLengthMm: r.crankLengthMm || 172.5,
           seatHeightCm: r.seatHeightCm ?? null,
           sex: r.sex ?? '',
@@ -1412,20 +1527,29 @@ export default function App() {
           rpeBorg: null,
           lactatePostMmol: null,
         }));
+        setWeightInputText(
+          r.weightKg >= 25
+            ? nextUnit === 'lbs'
+              ? String(kgToLbs(r.weightKg))
+              : String(Number(r.weightKg.toFixed(1)))
+            : ''
+        );
+        setBodyMassNeedsConfirm(false);
         setLoadedReturningNotice(
-          `Loaded ${r.subjectId || r.name} (${r.weightKg.toFixed(1)} kg) from imported CSV roster.`
+          `Loaded ${r.subjectId || (stripName ? 'participant' : r.name)} (${r.weightKg.toFixed(1)} kg) from imported CSV roster.`
         );
         return;
       }
       const match = returningParticipants.find((p) => p.key === participantKey);
       if (!match) return;
       const prev = match.subject;
+      const nextUnit = prev.weightUnit || subjectRef.current.weightUnit;
       setSubject((curr) => ({
         ...curr,
-        name: prev.name,
+        name: stripName ? '' : prev.name,
         subjectId: prev.subjectId,
         weightKg: prev.weightKg,
-        weightUnit: prev.weightUnit || curr.weightUnit,
+        weightUnit: nextUnit,
         crankLengthMm: prev.crankLengthMm || 172.5,
         seatHeightCm: prev.seatHeightCm ?? null,
         sex: prev.sex ?? '',
@@ -1436,6 +1560,14 @@ export default function App() {
         rpeBorg: null,
         lactatePostMmol: null,
       }));
+      setWeightInputText(
+        prev.weightKg >= 25
+          ? nextUnit === 'lbs'
+            ? String(kgToLbs(prev.weightKg))
+            : String(Number(prev.weightKg.toFixed(1)))
+          : ''
+      );
+      setBodyMassNeedsConfirm(prev.weightKg >= 25);
       setLoadedReturningNotice(
         `Loaded ID, sex, age & bike fit from ${match.visitCount} prior visit${match.visitCount === 1 ? '' : 's'} — confirm today's body mass.`
       );
@@ -1450,7 +1582,10 @@ export default function App() {
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const parsed = parseParticipantRosterCSV(String(reader.result || ''));
+        const rawParsed = parseParticipantRosterCSV(String(reader.result || ''));
+        const parsed = idOnlyModeRef.current
+          ? rawParsed.map((p) => ({ ...p, subject: { ...p.subject, name: '' } }))
+          : rawParsed;
         setRosterParticipants(parsed);
         saveStoredRoster(parsed);
         setLoadedReturningNotice(
@@ -1472,9 +1607,17 @@ export default function App() {
   }, []);
 
   const handleLoadSampleSession = useCallback(() => {
-    const sample = createSampleWingateSession();
+    const sample = createSampleWingateSession(idOnlyModeRef.current);
     setSessions((prev) => {
-      if (prev.some((s) => s.id === sample.id)) return prev;
+      const existingIdx = prev.findIndex((s) => s.id === sample.id);
+      if (existingIdx !== -1) {
+        if (idOnlyModeRef.current && prev[existingIdx].subject.name) {
+          return prev.map((s) =>
+            s.id === sample.id ? { ...s, subject: { ...s.subject, name: '' } } : s
+          );
+        }
+        return prev;
+      }
       return [sample, ...prev];
     });
     setSelectedAnalysisId(sample.id);
@@ -1483,6 +1626,73 @@ export default function App() {
 
   const handleToggleBlindedHud = useCallback(() => {
     setBlindedHud((prev) => !prev);
+  }, []);
+
+  const handleStartVerificationLoad = useCallback(
+    (targetTorqueNm: number, monarkKp: number) => {
+      managerRef.current?.setCalibrationVerificationMode(true);
+      managerRef.current
+        ?.applyTargetLoad({
+          mode: 'torque',
+          torqueNm: targetTorqueNm,
+          monarkKp,
+          targetWatts: 0,
+          stageType: 'warmup',
+          subjectWeightKg: subject.weightKg,
+        })
+        .catch(() => {});
+    },
+    [subject.weightKg]
+  );
+
+  const handleSetVerificationErgWatts = useCallback(
+    (watts: number) => {
+      managerRef.current?.setCalibrationVerificationMode(true);
+      managerRef.current
+        ?.applyTargetLoad({
+          mode: 'watts',
+          torqueNm: 0,
+          monarkKp: 0,
+          targetWatts: watts,
+          stageType: 'warmup',
+          subjectWeightKg: subject.weightKg,
+        })
+        .catch(() => {});
+    },
+    [subject.weightKg]
+  );
+
+  const handleStopVerificationLoad = useCallback(() => {
+    managerRef.current?.setCalibrationVerificationMode(false);
+    managerRef.current
+      ?.applyTargetLoad({
+        mode: 'unloaded',
+        torqueNm: 2.0,
+        monarkKp: 0.2,
+        targetWatts: 0,
+        stageType: 'cooldown',
+        subjectWeightKg: subject.weightKg,
+      })
+      .catch(() => {});
+  }, [subject.weightKg]);
+
+  const handleApplyCalibratedGain = useCallback(
+    (newGain: number, summary: TorqueVerificationSummary) => {
+      setCalibration((prev) => ({
+        ...prev,
+        wahooResistanceGainPctPerNm: newGain,
+      }));
+      setLastVerification(summary);
+    },
+    []
+  );
+
+  const handleConnectSimulator = useCallback(() => {
+    managerRef.current?.connectSimulator();
+  }, []);
+
+  const handleOpenHardwareFromVerify = useCallback(() => {
+    setHardwareModalOpen(true);
   }, []);
 
   const handleImportProtocol = useCallback((payload: ImportedProtocolPayload) => {
@@ -1575,6 +1785,33 @@ export default function App() {
     }
   }, [hudPayload]);
 
+  const trainerGuidance = useMemo(
+    () =>
+      getTrainerSmoothingGuidance({
+        connected: bikeState === 'connected',
+        bikeName,
+        activeDriver,
+        deviceInfo,
+      }),
+    [bikeState, bikeName, activeDriver, deviceInfo]
+  );
+
+  const trainerAckKey = buildTrainerAckKey(bikeName, trainerGuidance.brandId);
+  const trainerSetupAcked = useMemo(
+    () => isTrainerSetupAcknowledged(trainerAckKey),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [trainerAckKey, trainerSetupAckTick]
+  );
+
+  const showFirstConnectTrainerTip =
+    bikeState === 'connected' &&
+    activeDriver === 'wahoo-ble' &&
+    trainerGuidance.requiresSmoothingCheck &&
+    trainerGuidance.steps.length > 0 &&
+    !trainerSetupAcked &&
+    testState !== 'running' &&
+    !(smoothingStatus.state === 'suspected' && !smoothingAlertDismissed);
+
   return (
     <div className="min-h-screen flex flex-col bg-neutral-50 dark:bg-[#0B0B0E] text-neutral-900 dark:text-neutral-100 transition-colors">
       {/* TOP BAR CONTRACT: Strictly 3 zones (Wordmark — 4 Nav Links — 1 Primary Action) */}
@@ -1652,8 +1889,19 @@ export default function App() {
           </button>
         </nav>
 
-        {/* Zone 3: Hardware Connection Actions (Bike + HR together) */}
+        {/* Zone 3: Hardware Connection Actions (Bike + Reconnect + HR) */}
         <div className="flex items-center gap-2 shrink-0">
+          {bikeState === 'disconnected' && reconnectableBikeName && (
+            <button
+              type="button"
+              onClick={() => managerRef.current?.reconnectLastBluetoothBike()}
+              title={`One-click reconnect to ${reconnectableBikeName} without opening the Bluetooth picker`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-amber-500/15 border border-amber-500/45 text-amber-800 dark:text-amber-300 hover:bg-amber-500/25 transition-colors whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Reconnect
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setHardwareModalOpen(true)}
@@ -1766,9 +2014,9 @@ export default function App() {
                       type="button"
                       onClick={() => setSmoothingAlertDismissed(false)}
                       className="text-amber-700 dark:text-amber-400 font-semibold hover:underline whitespace-nowrap"
-                      title="Wahoo ERG Power Smoothing appears active — click to view fix"
+                      title={`${trainerGuidance.brandLabel} power smoothing appears active — click to view fix`}
                     >
-                      ▲ ERG Smoothing Suspected
+                      ▲ Smoothing Suspected
                     </button>
                   </>
                 )}
@@ -1901,7 +2149,42 @@ export default function App() {
         </div>
       </div>
 
-      {/* Automatic Wahoo ERG Power Smoothing Warning / Recovery Banner */}
+      {/* One-Time Trainer-Specific Smoothing Setup Prompt (e.g., Elite Justo 2 / Wahoo KICKR) */}
+      {showFirstConnectTrainerTip && (
+        <div
+          role="status"
+          className="border-b border-sky-500/30 bg-sky-500/8 dark:bg-sky-500/12 px-6 py-2.5 no-print"
+        >
+          <div className="max-w-[1600px] mx-auto flex flex-wrap items-start justify-between gap-3">
+            <div className="text-xs text-sky-950 dark:text-sky-100 space-y-1 min-w-0">
+              <div className="font-semibold">
+                {trainerGuidance.headline}
+                <span className="ml-2 font-mono font-normal text-[11px] text-sky-800/80 dark:text-sky-300/80">
+                  ({bikeName})
+                </span>
+              </div>
+              <ol className="list-decimal list-inside space-y-0.5 text-[11.5px] text-sky-900/90 dark:text-sky-200/90 leading-relaxed">
+                {trainerGuidance.steps.map((step) => (
+                  <li key={step}>{step}</li>
+                ))}
+              </ol>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                acknowledgeTrainerSetup(trainerAckKey);
+                setTrainerSetupAckTick((t) => t + 1);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold rounded border border-sky-600/35 text-sky-900 dark:text-sky-100 hover:bg-sky-500/15 transition-colors shrink-0 whitespace-nowrap"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              Got it — already set
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Automatic Power Smoothing Warning / Recovery Banner */}
       {activeDriver === 'wahoo-ble' &&
         smoothingStatus.state === 'suspected' &&
         !smoothingAlertDismissed && (
@@ -1912,18 +2195,21 @@ export default function App() {
             <div className="max-w-[1600px] mx-auto flex flex-wrap items-start justify-between gap-3">
               <div className="flex items-start gap-2.5 min-w-0">
                 <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
-                <div className="text-xs text-amber-950 dark:text-amber-100 space-y-0.5">
+                <div className="text-xs text-amber-950 dark:text-amber-100 space-y-1">
                   <div className="font-semibold">
-                    Possible Wahoo ERG Power Smoothing Detected
+                    Possible {trainerGuidance.brandLabel} Power Smoothing Detected
                     <span className="ml-2 font-mono font-normal text-[11px] text-amber-800 dark:text-amber-300 tabular-nums">
                       ({smoothingStatus.exactLockPct}% within ±1.5 W of target · SD{' '}
                       {smoothingStatus.residualSdW} W)
                     </span>
                   </div>
-                  <p className="text-[11.5px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
-                    Open the <strong>Wahoo app</strong> &rarr; select your KICKR Bike &rarr; switch{' '}
-                    <strong>ERG Mode Power Smoothing OFF</strong> (saved permanently in bike
-                    firmware). This warning clears automatically once raw power variation returns.
+                  <ol className="list-decimal list-inside space-y-0.5 text-[11.5px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                    {trainerGuidance.steps.map((step) => (
+                      <li key={step}>{step}</li>
+                    ))}
+                  </ol>
+                  <p className="text-[11px] text-amber-800/90 dark:text-amber-300/85">
+                    This warning clears automatically once raw pedal-stroke power variation returns.
                   </p>
                 </div>
               </div>
@@ -2073,12 +2359,22 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 2. Subject & Body Weight */}
+              {/* 2. Athlete Profile & Body Weight */}
               <div className="p-4 space-y-3">
                 <div className="flex items-center justify-between gap-1.5">
-                  <h2 className="text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                    Subject &amp; Body Mass
-                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setProfileCollapsed((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:text-[#9B1B2B] dark:hover:text-[#E64559] transition-colors whitespace-nowrap"
+                    aria-expanded={!profileCollapsed}
+                  >
+                    <span>Athlete Profile</span>
+                    {profileCollapsed ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-neutral-400" />
+                    ) : (
+                      <ChevronUp className="w-3.5 h-3.5 text-neutral-400" />
+                    )}
+                  </button>
                   {testState !== 'running' && (
                     <div className="flex items-center gap-1.5 min-w-0">
                       <input
@@ -2112,11 +2408,13 @@ export default function App() {
                             <optgroup label="Imported CSV Roster">
                               {rosterParticipants.map((p) => (
                                 <option key={p.key} value={p.key}>
-                                  {p.subject.subjectId || p.subject.name}
-                                  {p.subject.subjectId && p.subject.name
-                                    ? ` · ${p.subject.name}`
-                                    : ''}{' '}
-                                  ({p.subject.weightKg.toFixed(1)} kg)
+                                  {idOnlyMode
+                                    ? `${p.subject.subjectId || 'No ID'} (${p.subject.weightKg.toFixed(1)} kg)`
+                                    : `${p.subject.subjectId || p.subject.name}${
+                                        p.subject.subjectId && p.subject.name
+                                          ? ` · ${p.subject.name}`
+                                          : ''
+                                      } (${p.subject.weightKg.toFixed(1)} kg)`}
                                 </option>
                               ))}
                               <option value="__clear_roster__">× Clear imported roster</option>
@@ -2124,14 +2422,19 @@ export default function App() {
                           )}
                           {returningParticipants.length > 0 && (
                             <optgroup label="Prior Visits">
-                              {returningParticipants.map((p) => (
-                                <option key={p.key} value={p.key}>
-                                  {p.subject.name || p.subject.subjectId}
-                                  {p.subject.subjectId && p.subject.name
-                                    ? ` (${p.subject.subjectId})`
-                                    : ''}
-                                </option>
-                              ))}
+                              {returningParticipants
+                                .filter((p) => !idOnlyMode || Boolean(p.subject.subjectId.trim()))
+                                .map((p) => (
+                                  <option key={p.key} value={p.key}>
+                                    {idOnlyMode
+                                      ? p.subject.subjectId
+                                      : `${p.subject.name || p.subject.subjectId}${
+                                          p.subject.subjectId && p.subject.name
+                                            ? ` (${p.subject.subjectId})`
+                                            : ''
+                                        }`}
+                                  </option>
+                                ))}
                             </optgroup>
                           )}
                         </select>
@@ -2148,7 +2451,54 @@ export default function App() {
                     </div>
                   )}
                 </div>
-                {loadedReturningNotice && (
+                {profileCollapsed ? (
+                  <button
+                    type="button"
+                    onClick={() => setProfileCollapsed(false)}
+                    title={
+                      idOnlyMode
+                        ? 'Hides Athlete Name so no personal identifiers are stored on shared lab PCs'
+                        : 'Expand Athlete Profile'
+                    }
+                    className={`w-full text-left px-2.5 py-2 rounded-md border text-xs font-mono truncate transition-colors ${
+                      missingRequiredFields.length > 0
+                        ? 'bg-rose-500/5 border-rose-400/50 dark:border-rose-500/40 text-rose-700 dark:text-rose-300'
+                        : 'bg-neutral-50 dark:bg-[#0B0B0E] border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:border-neutral-300 dark:hover:border-neutral-700'
+                    }`}
+                  >
+                    {idOnlyMode
+                      ? subject.subjectId.trim() || 'Subject ID required'
+                      : subject.name.trim() || subject.subjectId.trim() || 'Name or ID required'}
+                    {' · '}
+                    {hasValidBodyWeight
+                      ? subject.weightUnit === 'kg'
+                        ? `${subject.weightKg.toFixed(1)} kg`
+                        : `${kgToLbs(subject.weightKg)} lb`
+                      : 'Body Weight required'}
+                    {idOnlyMode ? ' · No Identifiers' : ''}
+                  </button>
+                ) : (
+                  <>
+                    {/* Research-Ethics ID-Only Mode Toggle */}
+                    <label
+                      title="Hides Athlete Name so no personal identifiers are stored on shared lab PCs"
+                      className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md border text-[11px] select-none transition-colors ${
+                        idOnlyMode
+                          ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-800 dark:text-emerald-300 font-medium'
+                          : 'bg-neutral-50/70 dark:bg-[#0B0B0E] border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-400'
+                      } ${testState === 'running' ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={idOnlyMode}
+                        disabled={testState === 'running'}
+                        onChange={(e) => handleToggleIdOnlyMode(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded border-neutral-300 dark:border-neutral-700 accent-[#9B1B2B] disabled:cursor-not-allowed"
+                      />
+                      <span>ID-Only Mode (No Identifiers)</span>
+                    </label>
+
+                    {loadedReturningNotice && (
                   <div className="flex items-start justify-between gap-2 rounded bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1.5 text-[10.5px] text-emerald-800 dark:text-emerald-300">
                     <span>{loadedReturningNotice}</span>
                     <button
@@ -2170,7 +2520,10 @@ export default function App() {
                       disabled={testState === 'running'}
                       value={subject.name}
                       placeholder="Optional (or ID only)"
-                      onChange={(e) => setSubject((p) => ({ ...p, name: e.target.value }))}
+                      onChange={(e) => {
+                        setSubject((p) => ({ ...p, name: e.target.value }));
+                        if (hasValidBodyWeight) setBodyMassNeedsConfirm(true);
+                      }}
                       className="w-full px-2.5 py-1.5 text-xs rounded-md bg-neutral-50 dark:bg-[#0B0B0E] border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:outline-none focus:border-[#9B1B2B] disabled:opacity-60"
                     />
                   </div>
@@ -2183,64 +2536,84 @@ export default function App() {
                       disabled={testState === 'running'}
                       value={subject.subjectId}
                       placeholder="e.g. SUB-01"
-                      onChange={(e) => setSubject((p) => ({ ...p, subjectId: e.target.value }))}
+                      onChange={(e) => {
+                        setSubject((p) => ({ ...p, subjectId: e.target.value }));
+                        if (hasValidBodyWeight) setBodyMassNeedsConfirm(true);
+                      }}
                       className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-neutral-50 dark:bg-[#0B0B0E] border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:outline-none focus:border-[#9B1B2B] disabled:opacity-60"
                     />
                   </div>
                 </div>
 
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Body Weight ({subject.weightUnit})
-                    </label>
-                    <div className="inline-flex rounded border border-slate-300 dark:border-slate-700 overflow-hidden text-[10px] font-mono">
-                      <button
-                        type="button"
-                        onClick={() => setSubject((p) => ({ ...p, weightUnit: 'kg' }))}
-                        className={`px-2 py-0.5 ${
-                          subject.weightUnit === 'kg'
-                            ? 'bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900 font-semibold'
-                            : 'text-slate-500'
-                        }`}
-                      >
-                        kg
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSubject((p) => ({ ...p, weightUnit: 'lbs' }))}
-                        className={`px-2 py-0.5 ${
-                          subject.weightUnit === 'lbs'
-                            ? 'bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900 font-semibold'
-                            : 'text-slate-500'
-                        }`}
-                      >
-                        lbs
-                      </button>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Body Weight ({subject.weightUnit})
+                          <span className="text-rose-500 font-semibold ml-0.5">*</span>
+                        </label>
+                        <div className="inline-flex rounded border border-slate-300 dark:border-slate-700 overflow-hidden text-[10px] font-mono">
+                          <button
+                            type="button"
+                            disabled={testState === 'running'}
+                            onClick={() => handleSwitchWeightUnit('kg')}
+                            className={`px-2 py-0.5 ${
+                              subject.weightUnit === 'kg'
+                                ? 'bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900 font-semibold'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            kg
+                          </button>
+                          <button
+                            type="button"
+                            disabled={testState === 'running'}
+                            onClick={() => handleSwitchWeightUnit('lbs')}
+                            className={`px-2 py-0.5 ${
+                              subject.weightUnit === 'lbs'
+                                ? 'bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900 font-semibold'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            lbs
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          required
+                          step="0.1"
+                          min={subject.weightUnit === 'kg' ? 25 : 55}
+                          max={subject.weightUnit === 'kg' ? 220 : 485}
+                          disabled={testState === 'running'}
+                          placeholder={
+                            subject.weightUnit === 'kg'
+                              ? 'Required (e.g. 75.0)'
+                              : 'Required (e.g. 165.0)'
+                          }
+                          value={weightInputText}
+                          onChange={(e) => handleWeightInputChange(e.target.value)}
+                          className={`flex-1 px-2.5 py-2 text-sm font-mono font-semibold tabular-nums rounded-md bg-neutral-50 dark:bg-[#0B0B0E] border text-neutral-900 dark:text-neutral-100 focus:outline-none focus:border-[#9B1B2B] disabled:opacity-60 ${
+                            startValidationError && !hasValidBodyWeight
+                              ? 'border-rose-500 dark:border-rose-500'
+                              : 'border-neutral-300 dark:border-neutral-700'
+                          }`}
+                        />
+                        <span
+                          className={`text-xs font-mono w-16 text-right tabular-nums ${
+                            hasValidBodyWeight
+                              ? 'text-neutral-500 dark:text-neutral-400'
+                              : 'text-rose-500 dark:text-rose-400 font-semibold'
+                          }`}
+                        >
+                          {hasValidBodyWeight
+                            ? subject.weightUnit === 'kg'
+                              ? `${kgToLbs(subject.weightKg)} lb`
+                              : `${subject.weightKg.toFixed(1)} kg`
+                            : 'Req.'}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      step="0.1"
-                      min={subject.weightUnit === 'kg' ? 30 : 66}
-                      max={subject.weightUnit === 'kg' ? 200 : 440}
-                      disabled={testState === 'running'}
-                      value={
-                        subject.weightUnit === 'kg'
-                          ? Number(subject.weightKg.toFixed(1))
-                          : kgToLbs(subject.weightKg)
-                      }
-                      onChange={(e) => handleWeightInputChange(e.target.value)}
-                      className="flex-1 px-2.5 py-2 text-sm font-mono font-semibold tabular-nums rounded-md bg-neutral-50 dark:bg-[#0B0B0E] border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:outline-none focus:border-[#9B1B2B] disabled:opacity-60"
-                    />
-                    <span className="text-xs font-mono text-neutral-500 dark:text-neutral-400 w-16 text-right tabular-nums">
-                      {subject.weightUnit === 'kg'
-                        ? `${kgToLbs(subject.weightKg)} lb`
-                        : `${subject.weightKg.toFixed(1)} kg`}
-                    </span>
-                  </div>
-                </div>
 
                 {/* Collapsible Researcher Metadata & Pre-Test Notes */}
                 <div className="pt-1 border-t border-neutral-100 dark:border-neutral-800/80">
@@ -2380,6 +2753,8 @@ export default function App() {
                     </div>
                   )}
                 </div>
+                  </>
+                )}
               </div>
 
               {/* 3. Body Weight Resistance Profile (7.5%, 9.0%, Custom Factor) */}
@@ -2497,27 +2872,31 @@ export default function App() {
                   <div>
                     <div className="text-neutral-400 dark:text-neutral-500">Braking Force</div>
                     <div className="text-neutral-800 dark:text-neutral-200 font-semibold">
-                      {wingateLoad.brakingForceN.toFixed(1)} N ({wingateLoad.monarkKp.toFixed(2)} kp)
+                      {hasValidBodyWeight
+                        ? `${wingateLoad.brakingForceN.toFixed(1)} N (${wingateLoad.monarkKp.toFixed(2)} kp)`
+                        : '—'}
                     </div>
                   </div>
                   <div>
                     <div className="text-neutral-400 dark:text-neutral-500">Crank Torque</div>
                     <div className="text-neutral-800 dark:text-neutral-200 font-semibold">
-                      {wingateLoad.crankTorqueNm.toFixed(1)} N·m
+                      {hasValidBodyWeight ? `${wingateLoad.crankTorqueNm.toFixed(1)} N·m` : '—'}
                     </div>
                   </div>
                   <div>
-                    <div className="text-neutral-400 dark:text-neutral-500">Wahoo Control</div>
+                    <div className="text-neutral-400 dark:text-neutral-500">Erg Control</div>
                     <div className="text-[#9B1B2B] dark:text-[#F5A623] font-semibold">
-                      {calibration.wahooControlMode === 'dynamic-torque-erg'
-                        ? 'Constant-Torque'
-                        : `${wahooBrakePct.toFixed(1)}% Brake`}
+                      {!hasValidBodyWeight
+                        ? 'Enter weight'
+                        : calibration.wahooControlMode === 'dynamic-torque-erg'
+                          ? 'Constant-Torque'
+                          : `${wahooBrakePct.toFixed(1)}% Brake`}
                     </div>
                   </div>
                   <div>
                     <div className="text-neutral-400 dark:text-neutral-500">Ref @ 100 RPM</div>
                     <div className="text-neutral-800 dark:text-neutral-200 font-semibold">
-                      {Math.round(wingateLoad.powerAt100RpmW)} W
+                      {hasValidBodyWeight ? `${Math.round(wingateLoad.powerAt100RpmW)} W` : '—'}
                     </div>
                   </div>
                 </div>
@@ -2577,29 +2956,56 @@ export default function App() {
                         </span>
                       </button>
 
-                      <div
-                        className="flex items-center gap-1.5 truncate"
-                        title="Verify subject identifier (Name or Subject ID) and body mass before starting"
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (missingRequiredFields.length === 0 && bodyMassNeedsConfirm) {
+                            setBodyMassNeedsConfirm(false);
+                          } else {
+                            setProfileCollapsed(false);
+                          }
+                        }}
+                        className="flex items-center gap-1.5 text-left hover:underline truncate"
+                        title={
+                          missingRequiredFields.length === 0 && bodyMassNeedsConfirm
+                            ? `Subject changed — click to confirm ${subject.weightKg.toFixed(1)} kg is correct for this participant`
+                            : idOnlyMode
+                              ? 'Verify required Subject ID and body weight before starting'
+                              : 'Verify subject identifier and required body weight before starting'
+                        }
                       >
-                        {subject.weightKg >= 25 &&
-                        (subject.name.trim().length > 0 || subject.subjectId.trim().length > 0) ? (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                        ) : (
+                        {missingRequiredFields.length > 0 ? (
+                          <AlertTriangle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                        ) : bodyMassNeedsConfirm ? (
                           <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                         )}
-                        <span className="font-mono tabular-nums text-neutral-700 dark:text-neutral-300 truncate">
-                          {subject.weightKg.toFixed(1)} kg · {resistanceFactorPct}%
+                        <span
+                          className={`font-mono tabular-nums truncate ${
+                            missingRequiredFields.length > 0
+                              ? 'text-rose-700 dark:text-rose-300 font-medium'
+                              : bodyMassNeedsConfirm
+                                ? 'text-amber-700 dark:text-amber-300 font-medium'
+                                : 'text-neutral-700 dark:text-neutral-300'
+                          }`}
+                        >
+                          {missingRequiredFields.length > 0
+                            ? `Need ${missingRequiredFields[0]}`
+                            : bodyMassNeedsConfirm
+                              ? `Confirm ${subject.weightKg.toFixed(1)} kg?`
+                              : `${subject.weightKg.toFixed(1)} kg · ${resistanceFactorPct}%`}
                         </span>
-                      </div>
+                      </button>
 
                       <div
                         className="flex items-center gap-1.5 truncate"
                         title={
                           smoothingStatus.state === 'suspected'
-                            ? 'ERG Power Smoothing appears enabled in Wahoo app — turn OFF before testing'
+                            ? `${trainerGuidance.shortReminder}`
                             : smoothingStatus.state === 'raw-confirmed'
                               ? 'Natural pedal-stroke power variance confirmed (power smoothing OFF)'
-                              : 'Monitors Wahoo ERG power smoothing automatically while pedaling'
+                              : trainerGuidance.shortReminder
                         }
                       >
                         {smoothingStatus.state === 'suspected' ? (
@@ -2690,6 +3096,16 @@ export default function App() {
                         Use Simulator
                       </button>
                     </div>
+                  </div>
+                )}
+
+                {startValidationError && testState !== 'running' && (
+                  <div
+                    role="alert"
+                    className="p-2.5 rounded-md bg-rose-500/10 border border-rose-500/40 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                    <span>{startValidationError}</span>
                   </div>
                 )}
 
@@ -3147,9 +3563,10 @@ export default function App() {
             allSessions={sessions}
             onSelectSession={(id) => setSelectedAnalysisId(id)}
             onUpdateSessionSubject={(sessionId, patch) => {
+              const sanitizedPatch = idOnlyModeRef.current ? { ...patch, name: '' } : patch;
               setSessions((prev) =>
                 prev.map((s) =>
-                  s.id === sessionId ? { ...s, subject: { ...s.subject, ...patch } } : s
+                  s.id === sessionId ? { ...s, subject: { ...s.subject, ...sanitizedPatch } } : s
                 )
               );
             }}
@@ -3173,8 +3590,14 @@ export default function App() {
             }}
             onLoadSampleSession={handleLoadSampleSession}
             onImportSessions={(importedList) => {
+              const sanitizedImported = idOnlyModeRef.current
+                ? importedList.map((item) => ({
+                    ...item,
+                    subject: { ...item.subject, name: '' },
+                  }))
+                : importedList;
               const existingIds = new Set(sessions.map((s) => s.id));
-              const fresh = importedList.filter((item) => !existingIds.has(item.id));
+              const fresh = sanitizedImported.filter((item) => !existingIds.has(item.id));
               if (fresh.length > 0) {
                 setSessions((prev) => {
                   const prevIds = new Set(prev.map((s) => s.id));
@@ -3185,8 +3608,8 @@ export default function App() {
                   );
                 });
               }
-              if (importedList.length === 1) {
-                setSelectedAnalysisId(importedList[0].id);
+              if (sanitizedImported.length === 1) {
+                setSelectedAnalysisId(sanitizedImported[0].id);
               }
               return fresh.length;
             }}
@@ -3239,6 +3662,7 @@ export default function App() {
               setSelectedAnalysisId(id);
               setView('analysis');
             }}
+            startValidationError={startValidationError}
           />
         )}
       </main>
@@ -3368,6 +3792,7 @@ export default function App() {
         onOpenTorqueVerification={() => setTorqueVerifyOpen(true)}
         liveReading={liveReading}
         smoothingStatus={smoothingStatus}
+        deviceInfo={deviceInfo}
         onQuickDiagnosticLoad={(mode, val) => {
           managerRef.current?.sendQuickDiagnosticLoad(mode, val).catch(() => {});
         }}
@@ -3416,6 +3841,10 @@ export default function App() {
         onToggleAutoUpdate={handleToggleAutoUpdate}
         pwaUpdateReady={pwaUpdateReady}
         isTestRunning={testState === 'running'}
+        onResetTrainerTips={() => {
+          clearAcknowledgedTrainerSetups();
+          setTrainerSetupAckTick((t) => t + 1);
+        }}
       />
 
       {/* Operator Guide & Printable Quick-Start Lab SOP Modal */}
@@ -3425,7 +3854,7 @@ export default function App() {
         labBranding={labBranding}
       />
 
-      {/* 1-Minute Steady-State Torque Verification & Gain Calibration Routine */}
+      {/* Steady-State Torque Verification & Reference Power Pedal Cross-Check */}
       <TorqueVerificationModal
         isOpen={torqueVerifyOpen}
         onClose={() => setTorqueVerifyOpen(false)}
@@ -3436,55 +3865,15 @@ export default function App() {
         subjectWeightKg={subject.weightKg}
         resistanceFactorPct={resistanceFactorPct}
         calibration={calibration}
-        onStartVerificationLoad={(targetTorqueNm, monarkKp) => {
-          managerRef.current?.setCalibrationVerificationMode(true);
-          managerRef.current
-            ?.applyTargetLoad({
-              mode: 'torque',
-              torqueNm: targetTorqueNm,
-              monarkKp,
-              targetWatts: 0,
-              stageType: 'warmup',
-              subjectWeightKg: subject.weightKg,
-            })
-            .catch(() => {});
-        }}
-        onSetVerificationErgWatts={(watts) => {
-          managerRef.current?.setCalibrationVerificationMode(true);
-          managerRef.current
-            ?.applyTargetLoad({
-              mode: 'watts',
-              torqueNm: 0,
-              monarkKp: 0,
-              targetWatts: watts,
-              stageType: 'warmup',
-              subjectWeightKg: subject.weightKg,
-            })
-            .catch(() => {});
-        }}
-        onStopVerificationLoad={() => {
-          managerRef.current?.setCalibrationVerificationMode(false);
-          managerRef.current
-            ?.applyTargetLoad({
-              mode: 'unloaded',
-              torqueNm: 2.0,
-              monarkKp: 0.2,
-              targetWatts: 0,
-              stageType: 'cooldown',
-              subjectWeightKg: subject.weightKg,
-            })
-            .catch(() => {});
-        }}
-        onApplyCalibratedGain={(newGain, summary) => {
-          setCalibration((prev) => ({
-            ...prev,
-            wahooResistanceGainPctPerNm: newGain,
-          }));
-          setLastVerification(summary);
-        }}
-        onConnectSimulator={() => managerRef.current?.connectSimulator()}
+        onStartVerificationLoad={handleStartVerificationLoad}
+        onSetVerificationErgWatts={handleSetVerificationErgWatts}
+        onStopVerificationLoad={handleStopVerificationLoad}
+        onApplyCalibratedGain={handleApplyCalibratedGain}
+        onConnectSimulator={handleConnectSimulator}
+        onOpenHardwareModal={handleOpenHardwareFromVerify}
         onRunningChange={setTorqueVerifyRunning}
         onQcStampUpdated={setLabQcStamp}
+        deviceInfo={deviceInfo}
       />
 
       {/* Non-intrusive Offline Status Toast */}
